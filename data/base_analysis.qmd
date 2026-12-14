@@ -1,0 +1,1471 @@
+---
+title: Analysis script excl. mediation
+author:
+    name: Maren Suffel
+    orcid: 0009-0006-4245-3528
+    email: maren.suffel@univie.ac.at
+    affiliations: University of Vienna,
+
+date: last-modified
+number-sections: true
+format:
+  html:
+    toc: true
+    toc-title: "Table of Contents" # Optional: Custom title for the ToC
+    toc-depth: 4
+    toc-location: left           # Optional: Position of the ToC (left, right, or float)
+---
+
+```{r libraries}
+#| echo: false
+#| message: false
+#| warning: false
+#| results: hide
+
+#load libraries
+library(dplyr)
+library(ggplot2)
+library(ggcorrplot)
+library(tidyr)
+library(knitr)
+library(broom)
+library(cowplot)
+library(car)
+library(rcompanion)
+library(ggpubr)
+library(RColorBrewer)
+library(purrr)
+library(readr)
+library(jsonlite)
+library(png)
+library(effectsize)
+library(tableone)
+library(nnet)
+library(lme4)
+library(splines)
+library(tidyverse)
+
+
+```
+
+```{r read in csv}
+#| echo: false
+
+#df_all_long is the main dataframe
+df_all_long <- read.csv("df_all_long_ext.csv")
+
+```
+
+## Center Variables
+```{r centering}
+#| echo: false
+
+# rescale ratio_agreement to fit the 0-100 scheme
+df_all_long <- df_all_long %>%
+  mutate(ratio_agreement_100 = ratio_agreement * 100)
+
+## center variables
+# slider variables on gender mean averages
+# others on grand-mean
+
+df_all_long <- df_all_long %>%
+  group_by(sex) %>%
+  mutate(
+    confidence_centered = confidence - mean(confidence, na.rm = TRUE),
+    depletion_centered = depletion - mean(depletion, na.rm = TRUE),
+    percAccuracy_centered = percAccuracy - mean(percAccuracy, na.rm = TRUE),
+    trust_centered = trust - mean(trust, na.rm = TRUE)
+  ) %>%
+  ungroup() %>%
+  mutate(
+    prop_trust_score_centered = prop_trust_score - mean(prop_trust_score, na.rm = TRUE),
+    trivia_confidence_ratio_centered = trivia_confidence_ratio - mean(trivia_confidence_ratio, na.rm = TRUE),
+    effort_expectancy_centered = effort_expectancy - mean(effort_expectancy, na.rm = TRUE),
+    performance_expectancy_centered = performance_expectancy - mean(performance_expectancy, na.rm = TRUE),
+    social_infl_score_centered = social_infl_score - mean(social_infl_score, na.rm = TRUE),
+    advice_accuracy_centered = advice_accuracy - mean(advice_accuracy, na.rm = TRUE),
+    age_centered = age - mean(age, na.rm = TRUE),
+    distance_to_advice_centered = distance_to_advice - mean(distance_to_advice, na.rm = TRUE),
+    score_centered = score - mean(score, na.rm = TRUE),
+    unaided_accuracy_centered = unaided_accuracy - mean(unaided_accuracy, na.rm = TRUE),
+    internal_locus_centered = internal_locus_score - mean(internal_locus_score, na.rm = TRUE),
+    external_locus_centered = external_locus_score - mean(external_locus_score, na.rm = TRUE)
+  )
+
+str(df_all_long)
+
+```
+
+## Task Complexity Measure
+```{r task complexity}
+#| echo: false
+
+# create an objective measure for task complexity
+radar_complexity <- data.frame(
+  round = 1:8,
+  collisions = c(4, 2, 3, 1, 4, 0, 2, 3),
+  intersections = c(20, 10, 19, 10, 14, 8, 9, 13),
+  directions = c(8, 8, 7, 6, 6, 4, 6, 7),
+  standalone_planes = c(1, 1, 0, 0, 1, 4, 1, 1)
+)
+
+radar_complexity <- radar_complexity %>%
+  mutate(
+    complexity_score = collisions + intersections + directions - standalone_planes
+  )
+
+summary(radar_complexity$complexity_score)
+
+# define threshold for median split
+threshold <- median(radar_complexity$complexity_score, na.rm = TRUE)
+
+radar_complexity <- radar_complexity %>%
+  mutate(
+    complexity_score_centered = complexity_score - mean(complexity_score, na.rm = TRUE),
+    task_complexity = case_when(
+      complexity_score >= threshold ~ "high",
+      TRUE ~ "low"
+    )
+  )
+
+# scale objective complexity on the theoretical maximum
+# Define the theoretical maximum
+theoretical_max <- 60  # 5 collisions + 45 intersections + 10 directions - 0 standalone planes
+
+# Add the scaled version (0–100 based on theoretical max)
+radar_complexity <- radar_complexity %>%
+  mutate(
+    complexity_score_theoretical_scaled = 100 * (complexity_score / theoretical_max),
+    complexity_score_theoretical_centered = complexity_score_theoretical_scaled - mean(complexity_score_theoretical_scaled, na.rm = TRUE)
+  )
+
+
+# Select relevant columns for comparison
+comparison_table <- radar_complexity %>%
+  select(
+    round,
+    complexity_score,
+    complexity_score_theoretical_scaled  # theoretical max scaled (0–100)
+  )
+
+# Print nicely with kable
+comparison_table %>%
+  knitr::kable(
+    caption = "Comparison of Min–Max Scaled and Theoretical Max Scaled Complexity Scores",
+    digits = 2
+  )
+
+
+
+## join into main df
+# df_all_long <- df_all_long %>%
+#   left_join(radar_complexity, by = "round")
+
+# save new df_all_long
+#write.csv(df_all_long, "df_all_long_ext.csv", row.names = FALSE)
+
+```
+
+## Main Variables (Sliders)
+```{r create slider plots}
+#| echo: false
+
+# Prepare data for plotting - mean version
+df_slider_aggregated <- df_all_long %>%
+  group_by(treatment, round) %>%
+  summarise(
+    mean_confidence = mean(confidence, na.rm = TRUE),
+    mean_depletion = mean(depletion, na.rm = TRUE),
+    mean_percAccuracy = mean(percAccuracy, na.rm = TRUE),
+    mean_trust = mean(trust, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Prepare data for plotting - median version
+df_slider_aggregated_med <- df_all_long %>%
+  group_by(treatment, round) %>%
+  summarise(
+    median_confidence = median(confidence, na.rm = TRUE),
+    median_depletion = median(depletion, na.rm = TRUE),
+    median_percAccuracy = median(percAccuracy, na.rm = TRUE),
+    median_trust = median(trust, na.rm = TRUE),
+    .groups = "drop"
+  )
+ 
+# Calculate the "fake" control group - mean version
+df_fake_control_slider <- df_all_long %>%
+  group_by(round) %>%
+  summarise(
+   mean_confidence = mean(confidence, na.rm = TRUE),
+    mean_depletion = mean(depletion, na.rm = TRUE),
+    mean_percAccuracy = mean(percAccuracy, na.rm = TRUE),
+    mean_trust = mean(trust, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(treatment = "Overall") # Add a label for the control group
+
+# Calculate the "fake" control group - median version
+df_fake_control_slider_med <- df_all_long %>%
+  group_by(round) %>%
+  summarise(
+   median_confidence = median(confidence, na.rm = TRUE),
+    median_depletion = median(depletion, na.rm = TRUE),
+    median_percAccuracy = median(percAccuracy, na.rm = TRUE),
+    median_trust = median(trust, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(treatment = "Overall") # Add a label for the control group
+
+# Combine treatment-specific data with the fake control group
+df_combined_sliders <- bind_rows(df_slider_aggregated, df_fake_control_slider)
+df_combined_sliders_med <- bind_rows(df_slider_aggregated_med, df_fake_control_slider_med)
+
+# Define custom colors for each treatment
+treatment_colors <- c(
+  "T1_front" = "#E41A1C", # Red
+  "T2_end" = "#377EB8", # Blue
+  "T3_never" = "#4DAF4A", # Green
+  "T4_always" = "#984EA3", # Purple
+  "Overall" = "#59565a" # Dark gray for the fake control group
+)
+
+
+# Function to create combined perceived accuracy and trust plots - median version
+plot_combined_slider_advice_median <- function(data, treatment_filter) {
+  data_filtered <- data %>% filter(treatment == treatment_filter)
+  
+  ggplot(data_filtered, aes(x = round)) +
+    geom_line(aes(y = median_percAccuracy, color = "Perceived Accuracy", group = 1), linewidth = 1, linetype = "dashed") +
+    geom_point(aes(y = median_percAccuracy, color = "Perceived Accuracy"), size = 2) +
+    geom_line(aes(y = median_trust, color = "Trust", group = 1), linewidth = 1) +
+    geom_point(aes(y = median_trust, color = "Trust"), size = 2) +
+    labs(
+      title = paste("Perceived Accuracy vs. Trust (Medians) - Treatment", treatment_filter),
+      x = "Round",
+      y = "Median",
+      color = "Metric"
+    ) +
+   scale_color_manual(
+      values = c("Trust" = "#E41A1C", # Red
+      "Perceived Accuracy" = "#377EB8" # Blue
+      )) +
+    scale_x_continuous(breaks = 1:8) +
+    scale_y_continuous(limits = c(10, 85)) +
+    theme(legend.position = "bottom")
+}
+
+# create combined median plots
+plot_slider2_comb_t1_med <- plot_combined_slider_advice_median(df_slider_aggregated_med, "T1_front")
+plot_slider2_comb_t2_med <- plot_combined_slider_advice_median(df_slider_aggregated_med, "T2_end")
+plot_slider2_comb_t3_med <- plot_combined_slider_advice_median(df_slider_aggregated_med, "T3_never")
+plot_slider2_comb_t4_med <- plot_combined_slider_advice_median(df_slider_aggregated_med, "T4_always")
+
+
+```
+
+### Perceived Accuracy of the system
+
+```{r perceived accuracy}
+#| echo: false
+
+# Overall summary for perceived accuracy
+overall_summary_percAccuracy <- df_all_long %>%
+  summarise(
+    Treatment = "Overall",
+    Min = min(percAccuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(percAccuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(percAccuracy, na.rm = TRUE), 3),
+    Mean = round(mean(percAccuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(percAccuracy, 0.75, na.rm = TRUE),
+    Max = max(percAccuracy, na.rm = TRUE),
+    SD = round(sd(percAccuracy, na.rm = TRUE),3),
+   )
+
+# Summary by treatment for perceived accuracy
+treatment_summary_percAccuracy <- df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    Treatment = as.character(first(treatment)),
+    Min = min(percAccuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(percAccuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(percAccuracy, na.rm = TRUE), 3),
+    Mean = round(mean(percAccuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(percAccuracy, 0.75, na.rm = TRUE),
+    Max = max(percAccuracy, na.rm = TRUE),
+    SD = round(sd(percAccuracy, na.rm = TRUE),3),
+    .groups = "drop"
+  )
+
+treatment_summary_percAccuracy <- treatment_summary_percAccuracy %>%
+  select(-treatment)
+
+# Combine overall and per treatment summaries
+summary_table_percAccuracy <- bind_rows(overall_summary_percAccuracy, treatment_summary_percAccuracy)
+
+# Display the table
+kable(summary_table_percAccuracy, caption = "Summary Statistics for Perceived Accuracy")
+
+##Check assumptions for ANOVA
+# check normality with shapiro-wilk test for each treatment group
+# df_all_long %>%
+#   group_by(treatment) %>%
+#   summarise(percAccuracy_normality = shapiro.test(percAccuracy)$p.value)
+# significantly different from normal distribution
+
+#Kruskal-Wallis Test (non-parametric)
+kruskal.test(percAccuracy ~ treatment, data = df_all_long)
+#no significant differences across treatments
+
+#Pairwise Wilcoxon rank-sum with Bonferroni adjustment for multiple comparisons
+pairwise.wilcox.test(df_all_long$percAccuracy, df_all_long$treatment, p.adjust.method = "bonferroni")
+
+
+
+```
+
+### Trust
+```{r trust}
+#| echo: false
+
+# Overall summary for trust
+overall_summary_trust <- df_all_long %>%
+  summarise(
+    Treatment = "Overall",
+    Min = min(trust, na.rm = TRUE),
+    `1st Qu.` = round(quantile(trust, 0.25, na.rm = TRUE), 3),
+    Median = round(median(trust, na.rm = TRUE), 3),
+    Mean = round(mean(trust, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(trust, 0.75, na.rm = TRUE),
+    Max = max(trust, na.rm = TRUE),
+    SD = round(sd(trust, na.rm = TRUE),3),
+   )
+
+# Summary by treatment for trust
+treatment_summary_trust <- df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    Treatment = as.character(first(treatment)),
+    Min = min(trust, na.rm = TRUE),
+    `1st Qu.` = round(quantile(trust, 0.25, na.rm = TRUE), 3),
+    Median = round(median(trust, na.rm = TRUE), 3),
+    Mean = round(mean(trust, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(trust, 0.75, na.rm = TRUE),
+    Max = max(trust, na.rm = TRUE),
+    SD = round(sd(trust, na.rm = TRUE),3),
+    .groups = "drop"
+  )
+
+treatment_summary_trust <- treatment_summary_trust %>%
+  select(-treatment)
+
+# Combine overall and per treatment summaries
+summary_table_trust <- bind_rows(overall_summary_trust, treatment_summary_trust)
+
+# Display the table
+kable(summary_table_trust, caption = "Summary Statistics for Trust")
+
+##Check assumptions for ANOVA
+#check normality with shapiro-wilk test for each treatment group
+# df_all_long %>%
+#   group_by(treatment) %>%
+#   summarise(trust_normality = shapiro.test(trust)$p.value)
+# significantly different from normal distribution
+
+#Kruskal-Wallis Test (non-parametric)
+kruskal.test(trust ~ treatment, data = df_all_long)
+
+#Pairwise Wilcoxon rank-sum with Bonferroni adjustment for multiple comparisons
+pairwise.wilcox.test(df_all_long$trust, df_all_long$treatment, p.adjust.method = "bonferroni")
+
+#Effect size
+#wilcoxonR(df_all_long$trust, df_all_long$treatment)
+#small effect size
+
+# print combined plots of perceived accuracy and trust over rounds - median version
+plot_slider2_comb_t1_med
+plot_slider2_comb_t2_med
+plot_slider2_comb_t3_med
+plot_slider2_comb_t4_med
+
+# tweak the combined plots for 2x2 presentation
+p1 <- plot_slider2_comb_t1_med
+p2 <- plot_slider2_comb_t2_med
+p3 <- plot_slider2_comb_t3_med
+p4 <- plot_slider2_comb_t4_med
+
+# Per-position axis tweaks
+p1 <- p1 + theme(axis.title.x = element_blank(),
+                 axis.text.x  = element_blank())
+p2 <- p2 + theme(axis.title.x = element_blank(),
+                 axis.text.x  = element_blank(),
+                 axis.title.y = element_blank(),
+                 axis.text.y  = element_blank())
+# bottom-left keeps both axes
+# bottom-right drops y-axis
+p4 <- p4 + theme(axis.title.y = element_blank(),
+                 axis.text.y  = element_blank())
+
+# panel titles
+p1 <- p1 + labs(title = "T1 - Error in Rounds 2 and 4") +
+           theme(plot.title = element_text(hjust = 0.5))
+p2 <- p2 + labs(title = "T2 - Error in Rounds 5 and 7") +
+           theme(plot.title = element_text(hjust = 0.5))
+p3 <- p3 + labs(title = "T3 - No Errors") +
+           theme(plot.title = element_text(hjust = 0.5))
+p4 <- p4 + labs(title = "T4 - Always Errors") +
+           theme(plot.title = element_text(hjust = 0.5))
+
+# legends: keeping legend on exactly ONE plot so ggarrange can collect it
+p1 <- p1 + theme(legend.position = "none")
+p2 <- p2 + theme(legend.position = "none")
+# keeping legend on p3:
+p3 <- p3 + theme(legend.position = "bottom")
+p4 <- p4 + theme(legend.position = "none")
+
+# ---- Tighten inter-plot spacing via plot margins ----
+# order is: top, right, bottom, left
+outer <- 6   # pt
+inner <- 0   # pt
+
+# top-left: shrink right & bottom
+p1 <- p1 + theme(plot.margin = unit(c(outer, inner, inner, outer), "pt"))
+# top-right: shrink left & bottom
+p2 <- p2 + theme(plot.margin = unit(c(outer, outer, inner, inner), "pt"))
+# bottom-left: shrink right & top
+p3 <- p3 + theme(plot.margin = unit(c(inner, inner, outer, outer), "pt"))
+# bottom-right: shrink left & top
+p4 <- p4 + theme(plot.margin = unit(c(inner, outer, outer, inner), "pt"))
+
+
+# assemble
+plot_slider_comb_med <- ggarrange(
+  p1, p2, p3, p4,
+  ncol = 2, nrow = 2,
+  align = "hv",
+  common.legend = TRUE, legend = "bottom",
+  #labels = c("(a)", "(b)", "(c)", "(d)"),       # add panel labels
+  font.label = list(size = 12),
+  label.x = 0.05,   # move labels a bit right (0 = far left, 1 = far right)
+  label.y = 0.98    # move labels a bit down (1 = top, 0 = bottom)
+)
+
+plot_slider_comb_med
+
+#ggsave("plot_comb_slider_2x2.png", plot_slider_comb_med, height = 16, width = 24, units = "cm")
+
+```
+
+```{r trust drop round 8}
+#| echo: false
+#Drop in trust for T1_front from round 7 to round 8
+t1_trust <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7, 8)) %>%
+  select(participant, round, trust)
+
+# look at individual trajectories
+ggplot(t1_trust, aes(x = factor(round), y = trust, group = participant)) +
+  geom_line(alpha = 0.4) +
+  geom_point() +
+  labs(title = "Trust Scores in T1_front: Round 7 vs. Round 8",
+       x = "Round", y = "Trust")
+
+# look at summary stats
+t1_trust %>%
+  group_by(round) %>%
+  summarise(
+    mean_trust = mean(trust, na.rm = TRUE),
+    sd_trust = sd(trust, na.rm = TRUE),
+    n = n()
+  ) %>%
+  kable(digits = 2, caption = "Summary of Trust Scores in T1_front (Rounds 7 and 8)")
+
+# check for normality
+t1_trust_wide <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7, 8)) %>%
+  select(participant, round, trust) %>%
+  pivot_wider(names_from = round, values_from = trust, names_prefix = "round_")
+
+# Difference score
+t1_trust_wide <- t1_trust_wide %>%
+  mutate(trust_diff = round_8 - round_7)
+
+# Shapiro-Wilk test for normality
+shapiro.test(t1_trust_wide$trust_diff)
+
+
+# wilcoxon test for comparing two related groups
+wilcox.test(t1_trust_wide$round_7, t1_trust_wide$round_8, paired = TRUE)
+
+##same for perceived accuracy
+#Drop in perceived accuracy for T1_front from round 7 to round 8
+t1_percAccuracy <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7, 8)) %>%
+  select(participant, round, percAccuracy)
+
+# look at individual trajectories
+ggplot(t1_percAccuracy, aes(x = factor(round), y = percAccuracy, group = participant)) +
+  geom_line(alpha = 0.4) +
+  geom_point() +
+  labs(title = "Perceived Accuracy Scores in T1_front: Round 7 vs. Round 8",
+       x = "Round", y = "Perceived Accuracy")
+
+# look at summary stats
+t1_percAccuracy %>%
+  group_by(round) %>%
+  summarise(
+    mean_percAccuracy = mean(percAccuracy, na.rm = TRUE),
+    sd_trust = sd(percAccuracy, na.rm = TRUE),
+    n = n()
+  ) %>%
+  kable(digits = 2, caption = "Summary of Perceived Accuracy Scores in T1_front (Rounds 7 and 8)")
+
+# check for normality
+t1_percAccuracy_wide <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7, 8)) %>%
+  select(participant, round, percAccuracy) %>%
+  pivot_wider(names_from = round, values_from = percAccuracy, names_prefix = "round_")
+
+# Difference score
+t1_percAccuracy_wide <- t1_percAccuracy_wide %>%
+  mutate(percAccuracy_diff = round_8 - round_7)
+
+# Shapiro-Wilk test for normality
+shapiro.test(t1_percAccuracy_wide$percAccuracy_diff)
+
+
+df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7,8)) %>%
+  group_by(round) %>%
+  summarise(
+    mean_depletion = mean(depletion, na.rm = TRUE),
+    complexity_score = mean(complexity_score, na.rm = TRUE)
+  ) %>%
+  kable(caption = "Subjective vs. objective complexity round 7 & 8")
+
+df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(7, 8)) %>%
+  pivot_longer(cols = c(trust, percAccuracy, depletion), names_to = "variable", values_to = "value") %>%
+  ggplot(aes(x = factor(round), y = value, fill = variable)) +
+  geom_boxplot() +
+  facet_wrap(~variable, scales = "free") +
+  labs(title = "T1: Trust, Perceived Accuracy, and Depletion in Rounds 7 vs. 8",
+       x = "Round", y = "Slider Value")
+
+```
+
+```{r percAccuracy vs. Trust}
+#| echo: false
+
+# Correlation
+shapiro.test(df_all_long$trust) # -> not normally distributed -> use spearman
+shapiro.test(df_all_long$percAccuracy) # same here
+cor.test(df_all_long$trust, df_all_long$percAccuracy, method = "spearman")
+
+treatments <- unique(df_all_long$treatment)
+
+for (t in treatments) {
+  subset_data <- df_all_long[df_all_long$treatment == t, ]
+  test_result <- wilcox.test(subset_data$percAccuracy, subset_data$trust, paired = TRUE)
+  cat("\nTreatment:", t, "\n")
+  print(test_result)
+}
+
+for (t in treatments) {
+  subset_data <- df_all_long[df_all_long$treatment == t, ]
+  effect_size <- effectsize::rank_biserial(subset_data$percAccuracy, subset_data$trust, paired = TRUE)
+  cat("\nTreatment:", t, "\n")
+  print(effect_size)
+}
+
+# Reshape data for plotting
+df_plot_long <- df_all_long %>%
+  pivot_longer(cols = c(percAccuracy, trust), names_to = "construct", values_to = "value")
+
+# Paired line plot
+ggplot(df_plot_long, aes(x = construct, y = value, group = participant)) +  
+  geom_line(alpha = 0.5) +
+  geom_point(aes(color = construct), size = 3) +
+  facet_wrap(~ treatment) +
+  labs(title = "Paired Comparison of Perceived Accuracy and Trust by Treatment",
+       x = "Construct", y = "Value")
+
+## calculate difference between trust and perceived accuracy
+df_all_long <- df_all_long %>%
+  mutate(
+    percAcc_minus_trust = percAccuracy - trust,
+    abs_diff_percAcc_trust = abs(percAccuracy - trust)
+  )
+
+# Get summaries
+abs_summary <- summary(df_all_long$abs_diff_percAcc_trust)
+signed_summary <- summary(df_all_long$percAcc_minus_trust)
+
+# Combine into a tibble
+summary_table <- tibble(
+  Statistic = names(abs_summary),
+  Abs_Diff = as.numeric(abs_summary),
+  Signed_Diff = as.numeric(signed_summary)
+)
+
+
+## Is trust lower than percAcc overall?
+wilcox.test(df_all_long$percAcc_minus_trust, mu = 0)
+
+df_all_long %>% 
+  group_by(treatment) %>%     #check per treatment
+  summarise(
+    median_diff = median(percAcc_minus_trust, na.rm = TRUE),
+    p_value = wilcox.test(percAcc_minus_trust, mu = 0)$p.value,
+    n = n()
+  )
+
+df_all_long %>%
+  filter(treatment == "T3_never") %>%     #check per treatment and round; insert target treatment to check all
+  group_by(round) %>%      
+  summarise(
+    median_diff = median(percAcc_minus_trust, na.rm = TRUE),
+    p_value = wilcox.test(percAcc_minus_trust, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+## Does trust develop slower than percAccuracy - looking at changes between rounds
+# calculate the change between consecutive rounds
+
+df_diffs <- df_all_long %>%
+  select(participant, round, treatment, trust, percAccuracy, ratio_agreement_100) %>%
+  arrange(participant, round) %>%
+  group_by(participant, treatment) %>%
+  mutate(
+    delta_trust = abs(trust - lag(trust)),
+    delta_percAcc = abs(percAccuracy - lag(percAccuracy)),
+    delta_trust_signed = trust - lag(trust),
+    delta_percAcc_signed = percAccuracy - lag(percAccuracy),
+    delta_agreement = abs(ratio_agreement_100 - lag(ratio_agreement_100)),
+    is_error_round = if_else(round %in% c(2, 4) & treatment == "T1_front" |
+                             round %in% c(5, 7) & treatment == "T2_end" |
+                             treatment == "T4_always", TRUE, FALSE),
+  )
+
+# check descriptives
+df_diffs %>%
+  ungroup %>%
+  group_by(treatment, is_error_round) %>%
+  summarise(
+    mean_agreement = mean(ratio_agreement_100, na.rm = TRUE)
+  )%>% kable(caption = "Mean Agreement Ratio per Treatment and Error Condition")
+
+# test agreement in error vs. non-error rounds
+df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  group_by(treatment) %>%
+  summarise(
+    p_value = wilcox.test(ratio_agreement_100 ~ is_error_round)$p.value
+  ) 
+  
+# test size of changes
+wilcox.test(df_diffs$delta_trust, df_diffs$delta_percAcc, paired = TRUE)
+wilcox.test(df_diffs$delta_trust_signed, df_diffs$delta_percAcc_signed, paired = TRUE)
+
+# Compare delta trust in error vs. non-error rounds
+wilcox.test(delta_trust ~ is_error_round, data = df_diffs)
+
+# Do not assumes independent groups
+df_summary <- df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  group_by(participant, treatment, is_error_round) %>%
+  summarise(mean_delta_trust = mean(delta_trust, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = is_error_round, values_from = mean_delta_trust, names_prefix = "error_")
+
+# Now paired comparison
+wilcox.test(df_summary$error_TRUE, df_summary$error_FALSE, paired = TRUE)
+
+
+# Aggregate mean trust and perceived accuracy change per participant and round type, per treatment
+df_summary_by_treatment <- df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  group_by(participant, treatment, is_error_round) %>%
+  summarise(
+    mean_delta_trust = mean(delta_trust, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(
+    names_from = is_error_round,
+    values_from = mean_delta_trust,
+    names_prefix = "error_"
+  )
+
+df_summary_by_treatment <- df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  pivot_longer(cols = c(delta_trust, delta_percAcc),
+               names_to = "variable",
+               values_to = "delta_value") %>%
+  group_by(participant, treatment, is_error_round, variable) %>%
+  summarise(mean_delta = mean(delta_value, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = is_error_round,
+              values_from = mean_delta,
+              names_prefix = "error_")
+
+# Split by treatment
+df_T1 <- df_summary_by_treatment %>% filter(treatment == "T1_front")
+df_T2 <- df_summary_by_treatment %>% filter(treatment == "T2_end")
+
+# Paired Wilcoxon for T1_front
+with(df_T1 %>% filter(variable == "delta_trust"),
+     wilcox.test(error_TRUE, error_FALSE, paired = TRUE))
+
+with(df_T2 %>% filter(variable == "delta_trust"),
+     wilcox.test(error_TRUE, error_FALSE, paired = TRUE))
+
+
+with(df_T1 %>% filter(variable == "delta_percAcc"),
+     wilcox.test(error_TRUE, error_FALSE, paired = TRUE))
+
+with(df_T2 %>% filter(variable == "delta_percAcc"),
+     wilcox.test(error_TRUE, error_FALSE, paired = TRUE))
+
+df_summary_by_treatment %>%
+  group_by(treatment, variable) %>%
+  summarise(
+    mean_error = mean(error_TRUE, na.rm = TRUE),
+    mean_noerror = mean(error_FALSE, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+df_diffs %>%
+  group_by(treatment, is_error_round) %>%
+  summarise(
+    mean_trust = mean(trust, na.rm = TRUE),
+    mean_percAcc = mean(percAccuracy, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+
+## Does trust drop more than perceived accuracy during error rounds?
+# create change scores
+# For round 1 to 2 and 3 to 4 in T1
+df_t1 <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(1, 2, 3, 4)) %>%
+  select(participant, round, trust, percAccuracy, ratio_agreement_100) %>%
+  pivot_wider(names_from = round, values_from = c(trust, percAccuracy, ratio_agreement_100),
+              names_glue = "{.value}_r{round}")
+
+df_t1 <- df_t1 %>%
+  mutate(
+    delta_trust_1_2 = trust_r2 - trust_r1,
+    delta_percAcc_1_2 = percAccuracy_r2 - percAccuracy_r1,
+    delta_trust_3_4 = trust_r4 - trust_r3,
+    delta_percAcc_3_4 = percAccuracy_r4 - percAccuracy_r3,
+    delta_agreement_1_2 = ratio_agreement_100_r2 - ratio_agreement_100_r1,
+    delta_agreement_3_4 = ratio_agreement_100_r4 - ratio_agreement_100_r3,
+  )
+
+# Trust vs. Perceived Accuracy
+wilcox.test(df_t1$delta_trust_1_2, df_t1$delta_percAcc_1_2, paired = TRUE)
+wilcox.test(df_t1$delta_trust_3_4, df_t1$delta_percAcc_3_4, paired = TRUE)
+
+
+median(df_t1$delta_trust_1_2, na.rm = TRUE)
+median(df_t1$delta_percAcc_1_2, na.rm = TRUE)
+
+
+# Within construct difference
+wilcox.test(df_t1$delta_trust_1_2, df_t1$delta_trust_3_4, paired = TRUE)
+wilcox.test(df_t1$delta_percAcc_1_2, df_t1$delta_percAcc_3_4, paired = TRUE)
+wilcox.test(df_t1$delta_agreement_1_2, df_t1$delta_agreement_3_4, paired = TRUE)
+
+median(df_t1$delta_trust_1_2, na.rm = TRUE)
+median(df_t1$delta_trust_3_4, na.rm = TRUE)
+median(df_t1$trust_r2, na.rm = TRUE)
+median(df_t1$trust_r4, na.rm = TRUE)
+
+median(df_t1$delta_agreement_1_2, na.rm = TRUE)
+median(df_t1$delta_agreement_3_4, na.rm = TRUE)
+
+# same for T2
+df_t2 <- df_all_long %>%
+  filter(treatment == "T2_end", round %in% c(4, 5, 6, 7)) %>%
+  select(participant, round, trust, percAccuracy, ratio_agreement_100) %>%
+  pivot_wider(names_from = round, values_from = c(trust, percAccuracy, ratio_agreement_100),
+              names_glue = "{.value}_r{round}")
+
+df_t2 <- df_t2 %>%
+  mutate(
+    delta_trust_4_5 = trust_r5 - trust_r4,
+    delta_percAcc_4_5 = percAccuracy_r5 - percAccuracy_r4,
+    delta_trust_6_7 = trust_r7 - trust_r6,
+    delta_percAcc_6_7 = percAccuracy_r7 - percAccuracy_r6,
+    delta_agreement_4_5 = ratio_agreement_100_r5 - ratio_agreement_100_r4,
+    delta_agreement_6_7 = ratio_agreement_100_r7 - ratio_agreement_100_r6,
+)
+
+wilcox.test(df_t2$delta_trust_4_5, df_t2$delta_percAcc_4_5, paired = TRUE)
+wilcox.test(df_t2$delta_trust_6_7, df_t2$delta_percAcc_6_7, paired = TRUE)
+
+# Within construct difference
+wilcox.test(df_t2$delta_trust_4_5, df_t2$delta_trust_6_7, paired = TRUE)
+wilcox.test(df_t2$delta_percAcc_4_5, df_t2$delta_percAcc_6_7, paired = TRUE)
+wilcox.test(df_t2$delta_agreement_4_5, df_t2$delta_agreement_6_7, paired = TRUE)
+
+median(df_t2$delta_percAcc_4_5, na.rm = TRUE)
+median(df_t2$delta_percAcc_6_7, na.rm = TRUE)
+
+median(df_t2$delta_agreement_4_5, na.rm = TRUE)
+median(df_t2$delta_agreement_6_7, na.rm = TRUE)
+
+
+# Is trust lower during error rounds?
+df_all_long %>%
+  mutate(
+    is_error_round = case_when(
+      treatment == "T1_front" & round %in% c(2, 4) ~ TRUE,
+      treatment == "T2_end" & round %in% c(5, 7) ~ TRUE,
+      treatment == "T4_always" ~ TRUE,
+      TRUE ~ FALSE
+    )
+  ) %>%
+  group_by(treatment, is_error_round) %>%
+  summarise(
+    mean_trust = mean(trust, na.rm = TRUE),
+    mean_percAcc = mean(percAccuracy, na.rm = TRUE),
+    n = n()
+  ) %>% kable()
+
+wilcox.test(trust ~ is_error_round, data = df_diffs)
+wilcox.test(percAccuracy ~ is_error_round, data = df_diffs)
+
+df_diffs %>% 
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  group_by(treatment) %>%     #check per treatment
+  summarise(
+    median_trust = median(trust, na.rm = TRUE),
+    median_percAcc = median(percAccuracy, na.rm = TRUE),
+    p_value_trust = wilcox.test(trust ~ is_error_round)$p.value,
+    p_value_perAcc = wilcox.test(percAccuracy ~ is_error_round)$p.value,
+    n = n()
+  )
+
+
+##Is the trust–percAcc gap larger in the second error round than in the first?
+df_t1_gap <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(2, 4)) %>%
+  select(participant, round, percAcc_minus_trust) %>%
+  pivot_wider(names_from = round, values_from = percAcc_minus_trust,
+              names_glue = "gap_r{round}")
+
+summary(df_t1_gap)
+wilcox.test(df_t1_gap$gap_r2, df_t1_gap$gap_r4, paired = TRUE)
+
+df_t2_gap <- df_all_long %>%
+  filter(treatment == "T2_end", round %in% c(5, 7)) %>%
+  select(participant, round, percAcc_minus_trust) %>%
+  pivot_wider(names_from = round, values_from = percAcc_minus_trust,
+              names_glue = "gap_r{round}")
+
+summary(df_t2_gap)
+wilcox.test(df_t2_gap$gap_r5, df_t2_gap$gap_r7, paired = TRUE)
+
+
+```
+
+```{r create ratio plots}
+#| echo: false
+
+## Mean version
+# Prepare data for plotting
+df_task_aggregated_accuracy <- df_all_long %>%
+  group_by(treatment, round) %>%
+  summarise(
+    mean_unaided_accuracy = mean(unaided_accuracy, na.rm = TRUE),
+    mean_aided_accuracy = mean(aided_accuracy, na.rm = TRUE),
+    mean_advice_accuracy = mean(advice_accuracy, na.rm = TRUE),
+    mean_overreliance = mean(overreliance, na.rm = TRUE),
+    mean_underreliance = mean(underreliance, na.rm = TRUE),
+    mean_woa = mean(woa, na.rm = TRUE),
+    mean_agreement = mean(ratio_agreement, na.rm = TRUE),
+    mean_agreement_100 = mean(ratio_agreement_100, na.rm = TRUE),
+    mean_m1 = mean(m1, na.rm = TRUE),
+    mean_advice_accuracy = mean(advice_accuracy, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Calculate the "fake" control group
+df_fake_control_ratios <- df_all_long %>%
+  group_by(round) %>%
+  summarise(
+    mean_unaided_accuracy = mean(unaided_accuracy, na.rm = TRUE),
+    mean_aided_accuracy = mean(aided_accuracy, na.rm = TRUE),
+    mean_advice_accuracy = mean(advice_accuracy, na.rm = TRUE),
+    mean_overreliance = mean(overreliance, na.rm = TRUE),
+    mean_underreliance = mean(underreliance, na.rm = TRUE),
+    mean_woa = mean(woa, na.rm = TRUE),
+    mean_agreement = mean(ratio_agreement, na.rm = TRUE),
+    mean_agreement_100 = mean(ratio_agreement_100, na.rm = TRUE),
+    mean_m1 = mean(m1, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(treatment = "Overall") # Add a label for the control group
+
+## Median version
+df_task_aggregated_ratios_med <- df_all_long %>%
+  group_by(treatment, round) %>%
+  summarise(
+    median_unaided_accuracy = median(unaided_accuracy, na.rm = TRUE),
+    median_aided_accuracy = median(aided_accuracy, na.rm = TRUE),
+    median_advice_accuracy = median(advice_accuracy, na.rm = TRUE),
+    median_overreliance = median(overreliance, na.rm = TRUE),
+    median_underreliance = median(underreliance, na.rm = TRUE),
+    median_woa = median(woa, na.rm = TRUE),
+    median_agreement = median(ratio_agreement, na.rm = TRUE),
+    median_agreement_100 = median(ratio_agreement_100, na.rm = TRUE),
+    median_m1 = median(m1, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+df_fake_control_ratios_med <- df_all_long %>%
+  group_by(round) %>%
+  summarise(
+    median_unaided_accuracy = median(unaided_accuracy, na.rm = TRUE),
+    median_aided_accuracy = median(aided_accuracy, na.rm = TRUE),
+    median_advice_accuracy = median(advice_accuracy, na.rm = TRUE),
+    median_overreliance = median(overreliance, na.rm = TRUE),
+    median_underreliance = median(underreliance, na.rm = TRUE),
+    median_woa = median(woa, na.rm = TRUE),
+    median_agreement = median(ratio_agreement, na.rm = TRUE),
+    median_agreement_100 = median(ratio_agreement_100, na.rm = TRUE),
+    median_m1 = median(m1, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(treatment = "Overall") # Add a label for the control group
+ 
+
+# Calculate the "fake" control group - median version
+df_fake_control_slider_med <- df_all_long %>%
+  group_by(round) %>%
+  summarise(
+   median_confidence = median(confidence, na.rm = TRUE),
+    median_depletion = median(depletion, na.rm = TRUE),
+    median_percAccuracy = median(percAccuracy, na.rm = TRUE),
+    median_trust = median(trust, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(treatment = "Overall") # Add a label for the control group
+
+
+# Combine treatment-specific data with the fake control group
+df_combined_ratios <- bind_rows(df_task_aggregated_accuracy, df_fake_control_ratios)
+df_combined_ratios_med <- bind_rows(df_task_aggregated_ratios_med, df_fake_control_ratios_med)
+
+# Function to create line plots over rounds per treatment (including fake control)
+# Define custom colors for each treatment
+treatment_colors <- c(
+  "T1_front" = "#E41A1C", # Red
+  "T2_end" = "#377EB8", # Blue
+  "T3_never" = "#4DAF4A", # Green
+  "T4_always" = "#984EA3", # Purple
+  "Overall" = "#59565a" # Dark gray for the fake control group
+)
+
+df_combined_ratios <- df_combined_ratios %>%
+  mutate(
+    error_round = case_when(
+      treatment == "T1_front"  & round %in% c(2, 4) ~ TRUE,
+      treatment == "T2_end"    & round %in% c(5, 7) ~ TRUE,
+      treatment == "T4_always"                    ~ TRUE,
+      TRUE                                        ~ FALSE
+    )
+  )
+str(df_combined_ratios)
+
+plot_accuracy_metric <- function(data, metric, title, y_label) {
+  ggplot(data, aes(
+    x = round,
+    y = !!sym(metric),
+    color = treatment,
+    group = treatment
+  )) +
+    geom_line(linewidth = 1) +
+    geom_point(
+      aes(shape = error_round),
+      size = 3,
+      stroke = 1.2,
+      fill = "white"  # ensures hollow shapes have white background
+    ) +
+    labs(
+      title = title,
+      x = "Round",
+      y = y_label,
+      color = "Treatment",
+      shape = "Error round"
+    ) +
+    scale_color_manual(values = treatment_colors) +
+    scale_shape_manual(
+      values = c(`FALSE` = 16,  # filled circle
+                 `TRUE`  = 24)   # hollow triangle-up
+    ) +
+    scale_x_continuous(breaks = 1:8)
+}
+
+# create plots for performance measures - Mean Version
+plot_unaided <- plot_accuracy_metric(df_combined_ratios, "mean_unaided_accuracy", "Unaided Accuracy Over Rounds", "Mean Unaided Accuracy")
+plot_aided <- plot_accuracy_metric(df_combined_ratios, "mean_aided_accuracy", "Aided Accuracy Over Rounds", "Mean Aided Accuracy")
+plot_agreement <- plot_accuracy_metric(df_combined_ratios, "mean_agreement", "Agreement Ratio over Rounds", "Mean Agreement Ratio")
+plot_agreement_100 <- plot_accuracy_metric(df_combined_ratios, "mean_agreement_100", "Agreement Ratio over Rounds", "Mean Agreement Ratio")
+
+
+# Function to create combined unaided and aided accuracy plots
+plot_combined_accuracy <- function(data, treatment_filter) {
+  data_filtered <- data %>% filter(treatment == treatment_filter)
+  
+  ggplot(data_filtered, aes(x = round)) +
+    geom_line(aes(y = mean_unaided_accuracy, color = "Unaided Accuracy", group = 1), linewidth = 1) +
+    geom_point(aes(y = mean_unaided_accuracy, color = "Unaided Accuracy"), size = 2) +
+    geom_line(aes(y = mean_aided_accuracy, color = "Aided Accuracy", group = 1), linewidth = 1) +
+    geom_point(aes(y = mean_aided_accuracy, color = "Aided Accuracy"), size = 2) +
+    #geom_line(aes(y = mean_advice_accuracy, color = "Advice Accuracy", group = 1), linewidth = 1,  linetype = "dashed") +
+    #geom_point(aes(y = mean_advice_accuracy, color = "Advice Accuracy"), size = 2) +
+    labs(
+      title = paste("Unaided vs Aided Accuracy - Treatment", treatment_filter),
+      x = "Round",
+      y = "Mean Accuracy",
+      color = "Metric"
+    ) +
+    scale_color_manual(values = c(
+      "Unaided Accuracy" = "#E41A1C", # Red
+      "Aided Accuracy" = "#377EB8", # Blue
+      "Advice Accuracy" = "#a2a0a0" # Light grey
+    )) +
+    scale_x_continuous(breaks = 1:8) + # Label every round from 1 to 8
+    scale_y_continuous(limits = c(0.4, 1)) +
+    theme(legend.position = "bottom")
+}
+
+
+# create combined accuracy plots
+plot_accuracy_comb_t1 <- plot_combined_accuracy(df_task_aggregated_accuracy, "T1_front")
+plot_accuracy_comb_t2 <- plot_combined_accuracy(df_task_aggregated_accuracy, "T2_end")
+plot_accuracy_comb_t3 <- plot_combined_accuracy(df_task_aggregated_accuracy, "T3_never")
+plot_accuracy_comb_t4 <- plot_combined_accuracy(df_task_aggregated_accuracy, "T4_always")
+
+# tweaking plots for Overleaf presentation
+# Agreement Ratio
+plot_agreement_100 <- plot_agreement_100 + 
+  theme(plot.title = element_blank()) +
+  scale_color_manual(
+    name = "Treatment",
+    values = c("Overall" = "#59565a", # Dark gray for the fake control group),
+               "T1_front" = "#E41A1C", # Red
+               "T2_end" = "#377EB8", # Blue
+               "T3_never" = "#4DAF4A", # Green
+               "T4_always" = "#984EA3"), # Purple
+    labels = c("Overall", "T1-early", "T2-late", "T3-never", "T4-always")) 
+plot_agreement_100
+
+#ggsave("plot_agreement_100.png", plot_agreement_100,
+#       width = 20, height = 10, units = c("cm"))
+
+
+plot_agreement_density <- ggplot(df_all_long, aes(x = ratio_agreement_100, fill = treatment)) +
+  geom_density(alpha = 0.4) +
+  theme_minimal() +
+  labs(x = "Agreement Ratio (%)",
+       y = "Density")+
+  scale_fill_manual(
+    name = "Treatment",
+    values = c("T1_front" = "#E41A1C", # Red
+               "T2_end" = "#377EB8", # Blue
+               "T3_never" = "#4DAF4A", # Green
+               "T4_always" = "#984EA3"),
+    labels = c("T1-early", "T2-late", "T3-never", "T4-always")) # Purple
+plot_agreement_density
+
+#ggsave("plot_agreement_density.png", plot_agreement_density,
+#       width = 20, height = 10, units = c("cm"))
+
+
+
+```
+
+## Accuracies
+```{r unaided accuracy}
+#| echo: false
+
+# Overall summary for unaided_accuracy
+overall_summary_unaided <- df_all_long %>%
+  summarise(
+    Treatment = "Overall",
+    Min = min(unaided_accuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(unaided_accuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(unaided_accuracy, na.rm = TRUE), 3),
+    Mean = round(mean(unaided_accuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(unaided_accuracy, 0.75, na.rm = TRUE),
+    Max = max(unaided_accuracy, na.rm = TRUE),
+    SD = round(sd(unaided_accuracy, na.rm = TRUE),3),
+   )
+
+# Summary by treatment for unaided_accuracy
+treatment_summary_unaided <- df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    Treatment = as.character(first(treatment)),
+    Min = min(unaided_accuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(unaided_accuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(unaided_accuracy, na.rm = TRUE), 3),
+    Mean = round(mean(unaided_accuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(unaided_accuracy, 0.75, na.rm = TRUE),
+    Max = max(unaided_accuracy, na.rm = TRUE),
+    SD = round(sd(unaided_accuracy, na.rm = TRUE),3),
+    .groups = "drop"
+  )
+
+treatment_summary_unaided <- treatment_summary_unaided %>%
+  select(-treatment)
+
+# Combine overall and per treatment summaries
+summary_table_unaided <- bind_rows(overall_summary_unaided, treatment_summary_unaided)
+
+# Display the table
+kable(summary_table_unaided, caption = "Summary Statistics for Unaided Accuracy")
+
+##Check assumptions for ANOVA
+#check normality with shapiro-wilk test for each treatment group
+# df_all_long %>%
+#   group_by(treatment) %>%
+#   summarise(unaided_normality = shapiro.test(unaided_accuracy)$p.value)
+# # significantly different from normal distribution
+
+#Kruskal-Wallis Test (non-parametric)
+kruskal.test(unaided_accuracy ~ treatment, data = df_all_long)
+
+#Pairwise Wilcoxon rank-sum with Bonferroni adjustment for multiple comparisons
+pairwise.wilcox.test(df_all_long$unaided_accuracy, df_all_long$treatment, p.adjust.method = "bonferroni")
+
+```
+
+```{r aided accuracy}
+#| echo: false
+
+# Overall summary for aided_accuracy
+overall_summary_aided <- df_all_long %>%
+  summarise(
+    Treatment = "Overall",
+    Min = min(aided_accuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(aided_accuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(aided_accuracy, na.rm = TRUE), 3),
+    Mean = round(mean(aided_accuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(aided_accuracy, 0.75, na.rm = TRUE),
+    Max = max(aided_accuracy, na.rm = TRUE),
+    SD = round(sd(aided_accuracy, na.rm = TRUE),3),
+   )
+
+# Summary by treatment for unaided_accuracy
+treatment_summary_aided <- df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    Treatment = as.character(first(treatment)),
+    Min = min(aided_accuracy, na.rm = TRUE),
+    `1st Qu.` = round(quantile(aided_accuracy, 0.25, na.rm = TRUE), 3),
+    Median = round(median(aided_accuracy, na.rm = TRUE), 3),
+    Mean = round(mean(aided_accuracy, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(aided_accuracy, 0.75, na.rm = TRUE),
+    Max = max(aided_accuracy, na.rm = TRUE),
+    SD = round(sd(aided_accuracy, na.rm = TRUE),3),
+    .groups = "drop"
+  )
+
+treatment_summary_aided <- treatment_summary_aided %>%
+  select(-treatment)
+
+# Combine overall and per treatment summaries
+summary_table_aided <- bind_rows(overall_summary_aided, treatment_summary_aided)
+
+# Display the table
+kable(summary_table_aided, caption = "Summary Statistics for Aided Accuracy")
+
+# print plot for treatments over rounds
+plot_aided
+#plot_advice #no need for this
+
+##Check assumptions for ANOVA
+#check normality with shapiro-wilk test for each treatment group
+# df_all_long %>%
+#   group_by(treatment) %>%
+#   summarise(aided_normality = shapiro.test(aided_accuracy)$p.value)
+# significantly different from normal distribution
+
+#Kruskal-Wallis Test (non-parametric)
+kruskal.test(aided_accuracy ~ treatment, data = df_all_long)
+
+#Pairwise Wilcoxon rank-sum with Bonferroni adjustment for multiple comparisons
+pairwise.wilcox.test(df_all_long$aided_accuracy, df_all_long$treatment, p.adjust.method = "bonferroni")
+
+```
+
+``` {r aided vs. unaided accuracy}
+#| echo: false
+
+## --- Aided vs. unaided accuracy
+# print combined plots of unaided and aided accuracy over rounds
+plot_accuracy_comb_t1
+plot_accuracy_comb_t2
+plot_accuracy_comb_t3
+plot_accuracy_comb_t4
+
+# tweak the combined plots for 2x2 presentation
+p1 <- plot_accuracy_comb_t1
+p2 <- plot_accuracy_comb_t2
+p3 <- plot_accuracy_comb_t3
+p4 <- plot_accuracy_comb_t4
+
+# Per-position axis tweaks
+p1 <- p1 + theme(axis.title.x = element_blank(),
+                 axis.text.x  = element_blank())
+p2 <- p2 + theme(axis.title.x = element_blank(),
+                 axis.text.x  = element_blank(),
+                 axis.title.y = element_blank(),
+                 axis.text.y  = element_blank())
+# bottom-left keeps both axes
+# bottom-right drops y-axis
+p4 <- p4 + theme(axis.title.y = element_blank(),
+                 axis.text.y  = element_blank())
+
+# panel titles
+p1 <- p1 + labs(title = "T1 - Error in Rounds 2 and 4") +
+           theme(plot.title = element_text(hjust = 0.5))
+p2 <- p2 + labs(title = "T2 - Error in Rounds 5 and 7") +
+           theme(plot.title = element_text(hjust = 0.5))
+p3 <- p3 + labs(title = "T3 - No Errors") +
+           theme(plot.title = element_text(hjust = 0.5))
+p4 <- p4 + labs(title = "T4 - Always Errors") +
+           theme(plot.title = element_text(hjust = 0.5))
+
+# legends: keeping legend on exactly ONE plot so ggarrange can collect it
+p1 <- p1 + theme(legend.position = "none")
+p2 <- p2 + theme(legend.position = "none")
+# keeping legend on p3:
+p3 <- p3 + theme(legend.position = "bottom")
+p4 <- p4 + theme(legend.position = "none")
+
+# ---- Tighten inter-plot spacing via plot margins ----
+# order is: top, right, bottom, left
+outer <- 6   # pt
+inner <- 0   # pt
+
+# top-left: shrink right & bottom
+p1 <- p1 + theme(plot.margin = unit(c(outer, inner, inner, outer), "pt"))
+# top-right: shrink left & bottom
+p2 <- p2 + theme(plot.margin = unit(c(outer, outer, inner, inner), "pt"))
+# bottom-left: shrink right & top
+p3 <- p3 + theme(plot.margin = unit(c(inner, inner, outer, outer), "pt"))
+# bottom-right: shrink left & top
+p4 <- p4 + theme(plot.margin = unit(c(inner, outer, outer, inner), "pt"))
+
+
+# assemble
+plot_accuracy_comb <- ggarrange(
+  p1, p2, p3, p4,
+  ncol = 2, nrow = 2,
+  align = "hv",
+  common.legend = TRUE, legend = "bottom",
+  #labels = c("(a)", "(b)", "(c)", "(d)"),       # add panel labels
+  font.label = list(size = 12),
+  label.x = 0.05,   # move labels a bit right (0 = far left, 1 = far right)
+  label.y = 0.98    # move labels a bit down (1 = top, 0 = bottom)
+)
+
+plot_accuracy_comb
+
+#ggsave("comb_accuracy_2x2.png", plot_accuracy_comb, height = 16, width = 24, units = "cm")
+
+
+## difference between measures significantly different from 0? (all treatments)
+# calculate dfference between aided and unaided accuracy
+df_all_long <- df_all_long %>%
+  mutate(
+    aided_minus_unaided = aided_accuracy - unaided_accuracy,
+    abs_diff_aided_unaided = abs(aided_accuracy - unaided_accuracy)
+  )
+
+wilcox.test(df_all_long$aided_minus_unaided, mu = 0)
+
+df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    median_diff = median(aided_minus_unaided, na.rm = TRUE),
+    p_value = wilcox.test(aided_minus_unaided, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+df_all_long %>%
+  filter(treatment == "T1_front") %>%
+  group_by(round) %>%
+  summarise(
+    median_diff = median(aided_minus_unaided, na.rm = TRUE),
+    mean_diff = mean(aided_minus_unaided, na.rm = TRUE),
+    p_value = wilcox.test(aided_minus_unaided, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+df_all_long %>%
+  filter(treatment == "T2_end") %>%
+  group_by(round) %>%
+  summarise(
+    median_diff = median(aided_minus_unaided, na.rm = TRUE),
+    mean_diff = mean(aided_minus_unaided, na.rm = TRUE),
+    p_value = wilcox.test(aided_minus_unaided, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+
+df_all_long %>%
+  filter(treatment == "T3_never") %>%
+  group_by(round) %>%
+  summarise(
+    median_diff = median(aided_minus_unaided, na.rm = TRUE),
+    mean_diff = mean(aided_minus_unaided, na.rm = TRUE),
+    p_value = wilcox.test(aided_minus_unaided, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+df_all_long %>%
+  filter(treatment == "T4_always") %>%
+  group_by(round) %>%
+  summarise(
+    median_diff = median(aided_minus_unaided, na.rm = TRUE),
+    mean_diff = mean(aided_minus_unaided, na.rm = TRUE),
+    p_value = wilcox.test(aided_minus_unaided, mu = 0, p.adjust.method = "bonferroni")$p.value,
+    n = n()
+  )
+
+# is the difference in first error round significantly larger than in second error round (T1 & T2)?
+df_t1_accuracy_gap <- df_all_long %>%
+  filter(treatment == "T1_front", round %in% c(2, 4)) %>%
+  select(participant, round, aided_minus_unaided) %>%
+  pivot_wider(names_from = round,
+              values_from = aided_minus_unaided,
+              names_glue = "gap_r{round}")
+
+summary(df_t1_accuracy_gap)
+wilcox.test(df_t1_accuracy_gap$gap_r2, df_t1_accuracy_gap$gap_r4, paied = TRUE)
+
+df_t2_accuracy_gap <- df_all_long %>%
+  filter(treatment == "T2_end", round %in% c(5, 7)) %>%
+  select(participant, round, aided_minus_unaided) %>%
+  pivot_wider(names_from = round,
+              values_from = aided_minus_unaided,
+              names_glue = "gap_r{round}")
+
+summary(df_t2_accuracy_gap)
+wilcox.test(df_t2_accuracy_gap$gap_r5, df_t1_accuracy_gap$gap_r7, paied = TRUE)
+
+```
+
+### Agreement Ratio
+```{r agreement ratio}
+#| echo: false
+
+# Overall summary for agreement ratio
+overall_summary_agreement <- df_all_long %>%
+  summarise(
+    Treatment = "Overall",
+    Min = min(ratio_agreement, na.rm = TRUE),
+    `1st Qu.` = round(quantile(ratio_agreement, 0.25, na.rm = TRUE), 3),
+    Median = round(median(ratio_agreement, na.rm = TRUE), 3),
+    Mean = round(mean(ratio_agreement, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(ratio_agreement, 0.75, na.rm = TRUE),
+    Max = max(ratio_agreement, na.rm = TRUE),
+    SD = round(sd(ratio_agreement, na.rm = TRUE),3),
+   )
+
+# Summary by treatment for agreement ratio
+treatment_summary_agreement <- df_all_long %>%
+  group_by(treatment) %>%
+  summarise(
+    Treatment = as.character(first(treatment)),
+    Min = min(ratio_agreement, na.rm = TRUE),
+    `1st Qu.` = round(quantile(ratio_agreement, 0.25, na.rm = TRUE), 3),
+    Median = round(median(ratio_agreement, na.rm = TRUE), 3),
+    Mean = round(mean(ratio_agreement, na.rm = TRUE), 3),
+    `3rd Qu.` = quantile(ratio_agreement, 0.75, na.rm = TRUE),
+    Max = max(ratio_agreement, na.rm = TRUE),
+    SD = round(sd(ratio_agreement, na.rm = TRUE),3),
+    .groups = "drop"
+  )
+
+treatment_summary_agreement <- treatment_summary_agreement %>%
+  select(-treatment)
+
+# Combine overall and per treatment summaries
+summary_table_agreement <- bind_rows(overall_summary_agreement, treatment_summary_agreement)
+
+# Display the table
+kable(summary_table_agreement, caption = "Summary Statistics for Agreement Ratio")
+
+
+##Check assumptions for ANOVA
+#check normality with shapiro-wilk test for each treatment group
+# df_all_long %>%
+#   group_by(treatment) %>%
+#   summarise(ratio_agreement = shapiro.test(ratio_agreement)$p.value)
+# significantly different from normal distribution
+
+#Kruskal-Wallis Test (non-parametric)
+kruskal.test(ratio_agreement_100 ~ treatment, data = df_all_long)
+
+#Pairwise Wilcoxon rank-sum with Bonferroni adjustment for multiple comparisons
+pairwise.wilcox.test(df_all_long$ratio_agreement_100, df_all_long$treatment, p.adjust.method = "bonferroni")
+
+
+# Aggregate mean agreeement change per participant and round type, per treatment
+df_summary_agreement <- df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  group_by(participant, treatment, is_error_round) %>%
+  summarise(
+    mean_delta_agreement = mean(delta_agreement, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(
+    names_from = is_error_round,
+    values_from = mean_delta_agreement,
+    names_prefix = "error_"
+  )
+
+df_summary_agreement <- df_diffs %>%
+  filter(treatment %in% c("T1_front", "T2_end")) %>%
+  pivot_longer(cols = delta_agreement,
+               names_to = "variable",
+               values_to = "delta_value") %>%
+  group_by(participant, treatment, is_error_round, variable) %>%
+  summarise(mean_delta = mean(delta_value, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = is_error_round,
+              values_from = mean_delta,
+              names_prefix = "error_")
+
+# Split by treatment
+df_T1_agreement <- df_summary_agreement %>% filter(treatment == "T1_front")
+df_T2_agreement <- df_summary_agreement %>% filter(treatment == "T2_end")
+
+# Paired Wilcoxon for both treatments
+wilcox.test(df_T1_agreement$error_TRUE, df_T1_agreement$error_FALSE, paired = TRUE)
+
+wilcox.test(df_T2_agreement$error_TRUE, df_T2_agreement$error_FALSE, paired = TRUE)
+
+
+
+df_summary_agreement %>%
+  group_by(treatment, variable) %>%
+  summarise(
+    mean_error = mean(error_TRUE, na.rm = TRUE),
+    mean_noerror = mean(error_FALSE, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+df_diffs %>%
+  group_by(treatment, is_error_round) %>%
+  summarise(
+    mean_agreement = mean(ratio_agreement_100, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+
+
+```

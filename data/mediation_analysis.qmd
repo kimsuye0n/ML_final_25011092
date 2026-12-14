@@ -1,0 +1,1682 @@
+---
+title: Mediation Analysis
+author:
+    name: Maren Suffel
+    orcid: 0009-0006-4245-3528
+    email: maren.suffel@univie.ac.at
+    affiliations: University of Vienna,
+
+date: last-modified
+number-sections: true
+format:
+  html:
+    toc: true
+    toc-title: "Table of Contents" # Optional: Custom title for the ToC
+    toc-depth: 4
+    toc-location: left           # Optional: Position of the ToC (left, right, or float)
+---
+
+```{r libraries}
+#| echo: false
+#| message: false
+#| warning: false
+#| results: hide
+
+#load libraries
+library(dplyr)
+library(ggplot2)
+library(ggcorrplot)
+library(ggdist)
+library(tidyr)
+library(knitr)
+library(broom)
+library(cowplot)
+library(car)
+library(rcompanion)
+library(ggpubr)
+library(RColorBrewer)
+library(purrr)
+library(readr)
+library(jsonlite)
+library(png)
+library(effectsize)
+library(tableone)
+library(nnet)
+library(lme4)
+library(splines)
+library(tidyverse)
+library(brms)
+library(posterior)
+library(tibble)
+library(kableExtra)
+library(performance)
+
+```
+
+```{r read in csv}
+#| echo: false
+#| results: hide
+
+#read in overall csv
+df_all_long <- read.csv("df_all_long_ext.csv") #already extended version containing treatment_num, complexity_score and centered variables
+
+str(df_all_long)
+
+```
+
+# Treatment Subsets and Categorical DV
+
+```{r dichotomous DV}
+#| echo: false
+
+cut_agreement <- cut(df_all_long$ratio_agreement_100,
+                     breaks = c(-Inf, 20, 80, Inf),
+                     labels = c("Low", "Medium", "High"))
+
+# Create the frequency table
+table_3cat <- df_all_long %>%
+  mutate(agreement_3cat = cut(ratio_agreement_100,
+                              breaks = c(-Inf, 20, 80, Inf),
+                              labels = c("Low", "Medium", "High"),
+                              right = TRUE)) %>%
+  count(treatment, agreement_3cat) %>%
+  tidyr::pivot_wider(names_from = agreement_3cat, values_from = n, values_fill = 0)
+
+# Display the table using kable
+kable(table_3cat,
+      caption = "Distribution of Three-Category Agreement DV by Treatment",
+      align = "lccc")
+
+# Add it to df_all_long
+df_all_long <- df_all_long %>%
+  mutate(
+    agreement_3cat = cut(ratio_agreement_100,
+                         breaks = c(-Inf, 20, 80, Inf),
+                         labels = c("low", "medium", "high"),
+                         right = TRUE),
+    # Create binary DV, excluding the middle category
+    agreement_binary = case_when(
+      ratio_agreement_100 <= 20 ~ 0,
+      ratio_agreement_100 > 80 ~ 1,
+      TRUE ~ NA_real_  # medium values become NA, will be excluded in models
+    )
+  )
+
+table(df_all_long$agreement_3cat, df_all_long$treatment)
+table(df_all_long$agreement_binary, useNA = "ifany")
+
+# Create subset df for treatments
+df_t12 <- df_all_long %>% filter(treatment %in% c("T1_front", "T2_end"))
+df_t34 <- df_all_long %>% filter(treatment %in% c("T3_never", "T4_always"))
+
+```
+
+```{r Time-since-error}
+#| echo: false
+
+# Mark Time-Since-Error by treatment
+tse_map <- tibble(
+  treatment = rep(c("T1_front","T2_end","T3_never","T4_always"), each = 8),
+  round     = rep(1:8, 4),
+  time_since_error = c(
+    # T1: errors in 2 & 4  ->  1,0,1,0,1,2,3,4
+    1,0,1,0,1,2,3,4,
+    # T2: errors in 5 & 7  ->  1,2,3,4,0,1,0,1
+    1,2,3,4,0,1,0,1,
+    # T3: no errors        ->  1,2,3,4,5,6,7,8
+    1,2,3,4,5,6,7,8,
+    # T4: always errors    ->  0,0,0,0,0,0,0,0
+    1,0,0,0,0,0,0,0
+  )
+)
+
+#df_all_long <- df_all_long %>%
+#  left_join(tse_map, by = c("treatment","round"))
+
+# Sanity checks
+str(df_all_long)
+df_all_long %>% group_by(treatment) %>% summarise(max_tse = max(time_since_error, na.rm = TRUE))
+
+# save new df_all_long
+#write.csv(df_all_long, "df_all_long_ext.csv", row.names = FALSE)
+
+```
+
+# Binary Model
+
+```{r binary model}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Subset df excluding NA - representing the "medium" category of the ordinal DV
+df_binary <- df_all_long %>% filter(!is.na(agreement_binary))
+
+# Model for mediator 1: confidence
+m_conf_bm <- brm(
+  confidence ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_binary,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+prior_summary(m_conf_bm)
+summary(m_conf_bm)
+bayes_R2(m_conf_bm)
+
+# Model for mediator 2: perceived accuracy
+m_percAcc_bm <- brm(
+  percAccuracy ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_binary,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_percAcc_bm)
+bayes_R2(m_percAcc_bm)
+
+# Model for mediator 3: trust
+m_trust_sequ_bm <- brm(
+  trust ~ percAccuracy_centered + prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_binary,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_trust_sequ_bm)
+bayes_R2(m_trust_sequ_bm)
+
+# model with binary DV, all mediators, and predictors
+y_model_binary  <- brm(
+  agreement_binary ~ confidence_centered + trust_centered + percAccuracy_centered + 
+prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_binary,
+  family = bernoulli(link = "logit"),
+  cores = 4,
+  seed = 1234
+)
+
+summary(y_model_binary)
+bayes_R2(y_model_binary)
+
+# Posterior Predictive Checks
+pp_check(y_model_binary)
+pp_check(m_conf_bm)
+pp_check(m_percAcc_bm)
+pp_check(m_trust_sequ_bm)
+
+# Extract a-paths from each mediator model
+a_conf_bm <- as_draws_df(m_conf_bm)
+a_perc_bm <- as_draws_df(m_percAcc_bm)
+a_trust_bm <- as_draws_df(m_trust_sequ_bm)
+
+# Collect all predictors (no mediators included here)
+predictors <- c(
+  "prop_trust_score_centered",
+  "trivia_confidence_ratio_centered",
+  "effort_expectancy_centered",
+  "performance_expectancy_centered",
+  "social_infl_score_centered",
+  "advice_accuracy_centered",
+  "score_centered",
+  "distance_to_advice",
+  "internal_locus_centered",
+  "external_locus_centered",
+  "depletion_centered",
+  "complexity_score_theoretical_centered",
+  "time_since_error"
+)
+
+# Create list of all a-paths
+a_paths_all_bm <- lapply(predictors, function(p) {
+  list(
+    via_conf = a_conf_bm[[paste0("b_", p)]],
+    via_perc = a_perc_bm[[paste0("b_", p)]],
+    via_trust = a_trust_bm[[paste0("b_", p)]]
+  )
+})
+names(a_paths_all_bm) <- predictors
+
+# Save the b-paths from y_model_all
+b_conf_bm <- as_draws_df(y_model_binary)[, "b_confidence_centered"]
+b_perc_bm <- as_draws_df(y_model_binary)[, "b_percAccuracy_centered"]
+b_trust_bm <- as_draws_df(y_model_binary)[, "b_trust_centered"]
+
+# Compute indirect effects for each path and summarize
+indirect_effects_all_bm <- lapply(predictors, function(p) {
+  # Extract a-paths for predictor p
+  a_conf_p <- a_paths_all_bm[[p]]$via_conf %>% as.numeric()
+  a_perc_p <- a_paths_all_bm[[p]]$via_perc %>% as.numeric()
+  a_trust_p <- a_paths_all_bm[[p]]$via_trust %>% as.numeric()
+
+  # Extract b-paths as numeric vectors
+  b_conf_p <- b_conf_bm[[1]] %>% as.numeric()
+  b_perc_p <- b_perc_bm[[1]] %>% as.numeric()
+  b_trust_p <- b_trust_bm[[1]] %>% as.numeric()
+
+  # Compute indirect effects
+  ind_conf <- a_conf_p * b_conf_p
+  ind_perc <- a_perc_p * b_perc_p
+  ind_trust <- a_trust_p * b_trust_p
+
+  # Return summarized indirect effects
+  tibble(
+    Predictor = p,
+    Indirect_Conf_Mean = mean(ind_conf),
+    Indirect_Conf_2.5 = quantile(ind_conf, 0.025),
+    Indirect_Conf_97.5 = quantile(ind_conf, 0.975),
+    Indirect_Perc_Mean = mean(ind_perc),
+    Indirect_Perc_2.5 = quantile(ind_perc, 0.025),
+    Indirect_Perc_97.5 = quantile(ind_perc, 0.975),
+    Indirect_Trust_Mean = mean(ind_trust),
+    Indirect_Trust_2.5 = quantile(ind_trust, 0.025),
+    Indirect_Trust_97.5 = quantile(ind_trust, 0.975)
+  )
+}) %>% bind_rows()
+
+# Compute sequential mediation: percAccuracy → trust → DV
+# Extract and flatten the sequential paths
+a_perc_to_trust_bm <- as.numeric(a_trust_bm[["b_percAccuracy_centered"]])
+b_trust_vec_bm <- as.numeric(b_trust_bm[[1]])  # b_trust is a one-column dataframe
+
+# Compute the sequential indirect effect
+ind_seq_perc_to_trust_bm <- a_perc_to_trust_bm * b_trust_vec_bm
+
+# Summarize into a tibble row
+sequential_row_bm <- tibble(
+  Predictor = "percAccuracy_centered",
+  Indirect_Conf_Mean = NA,
+  Indirect_Conf_2.5 = NA,
+  Indirect_Conf_97.5 = NA,
+  Indirect_Perc_Mean = NA,
+  Indirect_Perc_2.5 = NA,
+  Indirect_Perc_97.5 = NA,
+  Indirect_Trust_Mean = mean(ind_seq_perc_to_trust_bm),
+  Indirect_Trust_2.5 = quantile(ind_seq_perc_to_trust_bm, 0.025),
+  Indirect_Trust_97.5 = quantile(ind_seq_perc_to_trust_bm, 0.975)
+)
+
+# Add sequential row separately or keep in mind
+indirect_effects_all_bm <- bind_rows(indirect_effects_all_bm, sequential_row_bm)
+
+# Add significance flags
+indirect_effects_all_bm <- indirect_effects_all_bm %>%
+  mutate(
+    Sig_Conf = ifelse(Indirect_Conf_2.5 > 0 | Indirect_Conf_97.5 < 0, "Yes", "No"),
+    Sig_Perc = ifelse(Indirect_Perc_2.5 > 0 | Indirect_Perc_97.5 < 0, "Yes", "No"),
+    Sig_Trust = ifelse(Indirect_Trust_2.5 > 0 | Indirect_Trust_97.5 < 0, "Yes", "No")
+  )
+
+# Create a lookup vector: old name = new label
+nice_names <- c(
+  "prop_trust_score_centered" = "Propensity to Trust",
+  "trivia_confidence_ratio_centered" = "Overconfidence",
+  "effort_expectancy_centered" = "Effort Expectancy",
+  "performance_expectancy_centered" = "Performance Expectancy",
+  "social_infl_score_centered" = "Social Influence",
+  "advice_accuracy_centered" = "Advice Accuracy",
+  "score_centered" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus_centered" = "Internal Locus",
+  "external_locus_centered" = "External Locus",
+  "depletion_centered" = "Subj. Complexity",
+  "complexity_score_theoretical_centered" = "Obj. Complexity",
+  "percAccuracy_centered" = "Perceived Accuracy",  # for sequential row
+  "time_since_error" = "Time Since Error"
+)
+
+# Apply pretty names to the Predictor column
+indirect_effects_all_bm <- indirect_effects_all_bm %>%
+  mutate(Predictor = dplyr::recode(.x = Predictor, !!!nice_names))
+
+# Display the updated table with significance markers
+indirect_effects_all_bm %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Three Mediators (plus sequential for perceived accuracy)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+## separate tables
+# Confidence mediation table
+indirect_effects_all_bm %>%
+  select(Predictor, starts_with("Indirect_Conf"), Sig_Conf) %>%
+  rename(
+    Mean = Indirect_Conf_Mean,
+    `2.5%` = Indirect_Conf_2.5,
+    `97.5%` = Indirect_Conf_97.5,
+    Significant = Sig_Conf
+  ) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Confidence") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Perceived Accuracy mediation table
+indirect_effects_all_bm %>%
+  select(Predictor, starts_with("Indirect_Perc"), Sig_Perc) %>%
+  rename(
+    Mean = Indirect_Perc_Mean,
+    `2.5%` = Indirect_Perc_2.5,
+    `97.5%` = Indirect_Perc_97.5,
+    Significant = Sig_Perc
+  ) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Perceived Accuracy") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Trust mediation table (including sequential row)
+indirect_effects_all_bm %>%
+  select(Predictor, starts_with("Indirect_Trust"), Sig_Trust) %>%
+  rename(
+    Mean = Indirect_Trust_Mean,
+    `2.5%` = Indirect_Trust_2.5,
+    `97.5%` = Indirect_Trust_97.5,
+    Significant = Sig_Trust
+  ) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Trust (including sequential path)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+## Direct effects
+# Extract fixed effects summary
+direct_summary_bm <- as.data.frame(summary(y_model_binary)$fixed)
+
+# Add predictor names as a column
+direct_summary_bm$Predictor <- rownames(direct_summary_bm)
+rownames(direct_summary_bm) <- NULL
+
+# Rename columns for clarity
+direct_summary_clean_bm <- direct_summary_bm %>%
+  select(Predictor, Estimate, Est.Error, `l-95% CI`, `u-95% CI`) %>%
+  rename(
+    Mean = Estimate,
+    SD = Est.Error,
+    `2.5%` = `l-95% CI`,
+    `97.5%` = `u-95% CI`
+  )
+
+# Add significance marker
+direct_summary_clean_bm <- direct_summary_clean_bm %>%
+  mutate(Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No"))
+
+# Apply nicer labels (same as for indirect effects)
+nice_names <- c(
+  "confidence_centered" = "Confidence",
+  "percAccuracy_centered" = "Perceived Accuracy",
+  "trust_centered" = "Trust",
+  "prop_trust_score_centered" = "Propensity to Trust",
+  "trivia_confidence_ratio_centered" = "Overconfidence",
+  "effort_expectancy_centered" = "Effort Expectancy",
+  "performance_expectancy_centered" = "Performance Expectancy",
+  "social_infl_score_centered" = "Social Influence",
+  "advice_accuracy_centered" = "Advice Accuracy",
+  "score_centered" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus_centered" = "Internal Locus",
+  "external_locus_centered" = "External Locus",
+  "depletion_centered" = "Subj. Complexity",
+  "complexity_score_theoretical_centered" = "Obj. Complexity",
+  "time_since_error" = "Time Since Error"
+)
+
+# Recode for prettier output
+direct_summary_clean_bm <- direct_summary_clean_bm %>%
+  mutate(Predictor = dplyr::recode(.x = Predictor, !!!nice_names))
+
+# Round and print as a kable
+direct_summary_clean_bm %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Direct Effects Summary from Binary Combined Model") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+```
+
+```{r binary visualization}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Visualize direct effects
+predictors_direct <- c(
+  "confidence_centered",
+  "percAccuracy_centered",
+  "trust_centered",
+  "prop_trust_score_centered",
+  "trivia_confidence_ratio_centered",
+  "effort_expectancy_centered",
+  "performance_expectancy_centered",
+  "social_infl_score_centered",
+  "advice_accuracy_centered",
+  "score_centered",
+  "distance_to_advice",
+  "internal_locus_centered",
+  "external_locus_centered",
+  "depletion_centered",
+  "complexity_score_theoretical_centered",
+  "time_since_error"
+)
+
+# Extract posterior draws
+draws_direct_bm <- as_draws_df(y_model_binary)
+
+# Summary using posterior draws
+summary_direct_combined_bm <- lapply(predictors_direct, function(var) {
+  draws_vec <- draws_direct_bm[[paste0("b_", var)]]
+  tibble(
+    Predictor = gsub("_centered", "", var),
+    Mean = mean(draws_vec),
+    SD = sd(draws_vec),
+    `2.5%` = quantile(draws_vec, 0.025),
+    `97.5%` = quantile(draws_vec, 0.975)
+  )
+}) %>% bind_rows()
+
+# Significance flag
+summary_direct_combined_bm <- summary_direct_combined_bm %>%
+  mutate(Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No"))
+
+# Apply nice names (including for mediators!)
+nice_names <- c(
+  "confidence" = "Confidence",
+  "percAccuracy" = "Perceived Accuracy",
+  "trust" = "Trust",
+  "prop_trust_score" = "Propensity to Trust",
+  "trivia_confidence_ratio" = "Overconfidence",
+  "effort_expectancy" = "Effort Expectancy",
+  "performance_expectancy" = "Performance Expectancy",
+  "social_infl_score" = "Social Influence",
+  "advice_accuracy" = "Advice Accuracy",
+  "score" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus" = "Internal Locus",
+  "external_locus" = "External Locus",
+  "depletion" = "Subj. Complexity",
+  "complexity_score_theoretical" = "Obj. Complexity",
+  "time_since_error" = "Time Since Error"
+)
+
+summary_direct_combined_bm <- summary_direct_combined_bm %>%
+  mutate(Predictor = dplyr::recode(Predictor, !!!nice_names, .default = Predictor))
+
+# Mark the mediator variables
+mediators <- c("Confidence", "Perceived Accuracy", "Trust")
+
+# Add a variable that indicates whether each predictor is a mediator
+summary_direct_combined_bm <- summary_direct_combined_bm %>%
+  mutate(
+    Type = ifelse(Predictor %in% mediators, "Mediator", "Other"),
+    Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No")
+  )
+
+# Reorder for plotting
+plot_direct_combined_bm <- summary_direct_combined_bm %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean)]))
+
+# Assign color based on significance and mediator status
+plot_direct_combined_bm <- summary_direct_combined_bm %>%
+  mutate(
+    Color = case_when(
+      Significant == "No" ~ "Not Sig",
+      Predictor %in% mediators ~ "Mediator",
+      TRUE ~ "Other Sig"
+    ),
+    Predictor = factor(Predictor, levels = Predictor[order(Mean)])
+  )
+
+plot_direct_bm <- ggplot(plot_direct_combined_bm, aes(x = Predictor, y = Mean, color = Color)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(
+    values = c(
+      "Mediator" = "#0072B2",     # Blue
+      "Other Sig" = "#D55E00",    # Orange
+      "Not Sig" = "gray60"        # Gray
+    ),
+    labels = c(
+      "Mediator" = "Mediator (Significant)",
+      "Other Sig" = "Other (Significant)",
+      "Not Sig" = "Not Significant"
+    )
+  ) +
+  labs(
+    title = "Direct Effects (Including Mediators)",
+    y = "Posterior Mean ± 95% CI",
+    x = NULL,
+    color = "Effect Type"
+  ) +
+  theme_minimal(base_size = 13)
+
+plot_direct_bm
+
+#ggsave("plot_direct_bm.png", plot_direct_bm,
+#       width = 15, height = 10, units = "cm", 
+#       dpi = 300)
+
+
+## Plotting indirect effects
+# sorted predictors
+# Extract all unique predictor names from your dataset (just once is enough)
+predictor_order <- sort(unique(indirect_effects_all_bm$Predictor))
+
+# Add dummy row to Confidence data if missing
+df_conf <- indirect_effects_all_bm %>%
+  select(Predictor, Mean = Indirect_Conf_Mean, `2.5%` = Indirect_Conf_2.5,
+         `97.5%` = Indirect_Conf_97.5, Significant = Sig_Conf) %>%
+  filter(!is.na(Mean))
+
+if (!"Perceived Accuracy" %in% df_conf$Predictor) {
+  df_conf <- bind_rows(df_conf, tibble(
+    Predictor = "Perceived Accuracy",
+    Mean = NA_real_, `2.5%` = NA_real_, `97.5%` = NA_real_,
+    Significant = NA_character_
+  ))
+}
+
+# Apply factor level ordering
+df_conf <- df_conf %>%
+  mutate(Predictor = factor(Predictor, levels = predictor_order))
+
+# Do the same for Perceived Accuracy path (also lacks itself)
+df_perc <- indirect_effects_all_bm %>%
+  select(Predictor, Mean = Indirect_Perc_Mean, `2.5%` = Indirect_Perc_2.5,
+         `97.5%` = Indirect_Perc_97.5, Significant = Sig_Perc) %>%
+  filter(!is.na(Mean))
+
+if (!"Perceived Accuracy" %in% df_perc$Predictor) {
+  df_perc <- bind_rows(df_perc, tibble(
+    Predictor = "Perceived Accuracy",
+    Mean = NA_real_, `2.5%` = NA_real_, `97.5%` = NA_real_,
+    Significant = NA_character_
+  ))
+}
+
+df_perc <- df_perc %>%
+  mutate(Predictor = factor(Predictor, levels = predictor_order))
+
+# Trust path (unchanged)
+df_trust <- indirect_effects_all_bm %>%
+  select(Predictor, Mean = Indirect_Trust_Mean, `2.5%` = Indirect_Trust_2.5,
+         `97.5%` = Indirect_Trust_97.5, Significant = Sig_Trust) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(Predictor = factor(Predictor, levels = predictor_order))
+
+# Unsorted plots for side by side presentation
+plot_indirect_conf_bm <- ggplot(df_conf, aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2, na.rm = TRUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60", "NA" = "white"), na.translate = FALSE) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Confidence",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+plot_indirect_conf_bm
+
+plot_indirect_percAcc_bm <- ggplot(df_perc, aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2, na.rm = TRUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60", "NA" = "white"), na.translate = FALSE) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Perceived Accuracy",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+plot_indirect_percAcc_bm
+
+plot_indirect_trust_bm <- ggplot(df_trust, aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3, na.rm = TRUE) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2, na.rm = TRUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60", "NA" = "white"), na.translate = FALSE) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Trust",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+plot_indirect_trust_bm
+
+# tweak plots for side-by-side presentation
+# Make legend from one plot
+legend_bottom <- get_legend(plot_indirect_trust_bm + theme(legend.position = "bottom"))
+
+# Remove legends and y-labels where needed
+# left plot: keep y *ticks* (so readers can read values), but remove y *title*
+p_conf_noleg <- plot_indirect_conf_bm +
+  labs(title = "via Confidence",
+       y = NULL) +
+  theme(legend.position = "none",
+        plot.title = element_text(size = 13, face = "italic", hjust = 0.5)  # smaller + italic + centered
+        #plot.margin = margin(5, 5, 5, 5)
+        )
+
+# middle plot: show only the y *title* (centered for the whole figure), remove y *ticks* and *tick marks*
+p_perc_noleg <- plot_indirect_percAcc_bm +
+  labs(title = "via Perceived Accuracy",
+       y = "Indirect Effect (a × b)") +
+  theme(legend.position = "none",
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        plot.title = element_text(size = 13, face = "italic", hjust = 0.5)
+        #plot.margin = margin(5, 5, 5, 5)
+        )
+
+# right plot: remove y *title* and y *ticks*
+p_trust_keepleg <- plot_indirect_trust_bm +
+  labs(title = "via Trust",
+       y = NULL) +
+  theme(legend.position = "none",
+        axis.text.y = element_blank(),
+        axis.ticks.y = element_blank(),
+        plot.title = element_text(size = 13, face = "italic", hjust = 0.5)
+        #plot.margin = margin(5, 5, 5, 5)
+        )
+
+# Assemble row of three panels
+row_panels <- plot_grid(
+  p_conf_noleg, p_perc_noleg, p_trust_keepleg,
+  nrow = 1, align = "h", axis = "b", rel_widths = c(1.2, 0.8, 0.8)
+)
+
+# Add common figure title above the row
+row_with_title <- plot_grid(
+  ggdraw() + draw_label("Indirect Effects",
+                        #fontface = "bold",
+                        size = 16, # matches ~rel(1.2) of base_size=13
+                        hjust = 0.5),
+  row_panels,
+  ncol = 1,
+  rel_heights = c(0.08, 1)
+)
+
+# Add the shared legend at the bottom
+plot_indirect_panel <- plot_grid(row_with_title, legend_bottom,
+                                 ncol = 1,
+                                 rel_heights = c(1, 0.12))
+
+plot_indirect_panel
+
+
+#ggsave("plot_indirect_panel.png", plot_indirect_panel,
+#       width = 20, height = 12, units = "cm", 
+#       dpi = 300)
+
+
+```
+# Multinomial Model
+
+```{r multinomial model}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Ensure the dependent is ordered correctly (for ordinal model)
+str(df_all_long)
+df_all_long <- df_all_long %>%
+  mutate(agreement_3cat = factor(agreement_3cat, levels = c("low", "medium", "high"), ordered = TRUE))
+
+# Check unordered version (for multinomial model)
+df_all_long <- df_all_long %>%
+  mutate(agreement_3cat_unordered = factor(agreement_3cat, ordered = FALSE))
+df_all_long$agreement_3cat_unordered <- relevel(df_all_long$agreement_3cat_unordered, ref = "low")
+
+
+# Model for mediator 1: confidence
+m_conf_multi <- brm(
+  confidence ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_conf_multi)
+plot(m_conf_multi)
+bayes_R2(m_conf_multi)
+
+
+# Model for mediator 2: perceived accuracy
+m_percAcc_multi <- brm(
+  percAccuracy ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error +  (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_percAcc_multi)
+plot(m_percAcc_multi)
+bayes_R2(m_percAcc_multi)
+
+# Model for mediator 3: trust
+m_trust_sequ_multi <- brm(
+  trust ~ percAccuracy_centered + prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error +  (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_trust_sequ_multi)
+plot(m_trust_sequ_multi)
+bayes_R2(m_trust_sequ_multi)
+
+# model with categorical DV, all mediators, and predictors
+y_model_multi  <- brm(
+  agreement_3cat_unordered ~ confidence_centered + trust_centered + percAccuracy_centered + 
+prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = categorical(link = "logit"),
+  cores = 4,
+  seed = 1234
+)
+
+summary(y_model_multi)
+plot(y_model_multi)
+conditional_effects(y_model_multi)
+
+# Posterior Predictive Checks
+pp_check(y_model_multi)
+pp_check(m_conf_multi)
+pp_check(m_percAcc_multi)
+pp_check(m_trust_sequ_multi)
+
+# Extract a-paths from each mediator model
+a_conf_multi <- as_draws_df(m_conf_multi)
+a_perc_multi <- as_draws_df(m_percAcc_multi)
+a_trust_multi <- as_draws_df(m_trust_sequ_multi)
+
+# Collect all predictors (no mediators included here)
+predictors <- c(
+  "prop_trust_score_centered",
+  "trivia_confidence_ratio_centered",
+  "effort_expectancy_centered",
+  "performance_expectancy_centered",
+  "social_infl_score_centered",
+  "advice_accuracy_centered",
+  "score_centered",
+  "distance_to_advice",
+  "internal_locus_centered",
+  "external_locus_centered",
+  "depletion_centered",
+  "complexity_score_theoretical_centered",
+  "time_since_error"
+)
+
+# Create list of all a-paths
+a_paths_all_multi <- lapply(predictors, function(p) {
+  list(
+    via_conf = a_conf_multi[[paste0("b_", p)]],
+    via_perc = a_perc_multi[[paste0("b_", p)]],
+    via_trust = a_trust_multi[[paste0("b_", p)]]
+  )
+})
+names(a_paths_all_multi) <- predictors
+
+# Save the b-paths from y_model_all
+draws_y_multi <- as_draws_df(y_model_multi)
+
+b_conf_medium <- draws_y_multi[["b_mumedium_confidence_centered"]]
+b_conf_high   <- draws_y_multi[["b_muhigh_confidence_centered"]]
+b_perc_medium <- draws_y_multi[["b_mumedium_percAccuracy_centered"]]
+b_perc_high   <- draws_y_multi[["b_muhigh_percAccuracy_centered"]]
+b_trust_medium <- draws_y_multi[["b_mumedium_trust_centered"]]
+b_trust_high   <- draws_y_multi[["b_muhigh_trust_centered"]]
+
+# Compute indirect effects for each path and summarize (multinomial version)
+indirect_effects_all_multi <- lapply(predictors, function(p) {
+  # Extract a-paths for predictor p
+  a_conf_p <- a_paths_all_multi[[p]]$via_conf %>% as.numeric()
+  a_perc_p <- a_paths_all_multi[[p]]$via_perc %>% as.numeric()
+  a_trust_p <- a_paths_all_multi[[p]]$via_trust %>% as.numeric()
+
+  # Extract b-paths for medium and high categories
+  b_conf_medium <- draws_y_multi[["b_mumedium_confidence_centered"]] %>% as.numeric()
+  b_conf_high   <- draws_y_multi[["b_muhigh_confidence_centered"]] %>% as.numeric()
+
+  b_perc_medium <- draws_y_multi[["b_mumedium_percAccuracy_centered"]] %>% as.numeric()
+  b_perc_high   <- draws_y_multi[["b_muhigh_percAccuracy_centered"]] %>% as.numeric()
+
+  b_trust_medium <- draws_y_multi[["b_mumedium_trust_centered"]] %>% as.numeric()
+  b_trust_high   <- draws_y_multi[["b_muhigh_trust_centered"]] %>% as.numeric()
+
+  # Compute indirect effects
+  ind_conf_medium <- a_conf_p * b_conf_medium
+  ind_conf_high   <- a_conf_p * b_conf_high
+
+  ind_perc_medium <- a_perc_p * b_perc_medium
+  ind_perc_high   <- a_perc_p * b_perc_high
+
+  ind_trust_medium <- a_trust_p * b_trust_medium
+  ind_trust_high   <- a_trust_p * b_trust_high
+
+  # Return summarized indirect effects
+  tibble(
+    Predictor = p,
+
+    Indirect_Conf_Mean_Med = mean(ind_conf_medium),
+    Indirect_Conf_2.5_Med = quantile(ind_conf_medium, 0.025),
+    Indirect_Conf_97.5_Med = quantile(ind_conf_medium, 0.975),
+
+    Indirect_Conf_Mean_High = mean(ind_conf_high),
+    Indirect_Conf_2.5_High = quantile(ind_conf_high, 0.025),
+    Indirect_Conf_97.5_High = quantile(ind_conf_high, 0.975),
+
+    Indirect_Perc_Mean_Med = mean(ind_perc_medium),
+    Indirect_Perc_2.5_Med = quantile(ind_perc_medium, 0.025),
+    Indirect_Perc_97.5_Med = quantile(ind_perc_medium, 0.975),
+
+    Indirect_Perc_Mean_High = mean(ind_perc_high),
+    Indirect_Perc_2.5_High = quantile(ind_perc_high, 0.025),
+    Indirect_Perc_97.5_High = quantile(ind_perc_high, 0.975),
+
+    Indirect_Trust_Mean_Med = mean(ind_trust_medium),
+    Indirect_Trust_2.5_Med = quantile(ind_trust_medium, 0.025),
+    Indirect_Trust_97.5_Med = quantile(ind_trust_medium, 0.975),
+
+    Indirect_Trust_Mean_High = mean(ind_trust_high),
+    Indirect_Trust_2.5_High = quantile(ind_trust_high, 0.025),
+    Indirect_Trust_97.5_High = quantile(ind_trust_high, 0.975)
+  )
+}) %>% bind_rows()
+
+# Sequential mediation: percAccuracy → trust → DV (multinomial, separate for medium/high)
+# Extract paths from mediator model
+a_perc_to_trust_multi <- as.numeric(a_trust_multi[["b_percAccuracy_centered"]])
+
+# Extract b-paths from y_model (multinomial, both categories)
+b_trust_medium <- draws_y_multi[["b_mumedium_trust_centered"]] %>% as.numeric()
+b_trust_high   <- draws_y_multi[["b_muhigh_trust_centered"]] %>% as.numeric()
+
+# Compute sequential indirect effects
+ind_seq_trust_medium <- a_perc_to_trust_multi * b_trust_medium
+ind_seq_trust_high   <- a_perc_to_trust_multi * b_trust_high
+
+# Summarize into tibble row (empty for other paths)
+sequential_row_multi <- tibble(
+  Predictor = "percAccuracy_centered",
+
+  Indirect_Conf_Mean_Med = NA,
+  Indirect_Conf_2.5_Med = NA,
+  Indirect_Conf_97.5_Med = NA,
+  Indirect_Conf_Mean_High = NA,
+  Indirect_Conf_2.5_High = NA,
+  Indirect_Conf_97.5_High = NA,
+
+  Indirect_Perc_Mean_Med = NA,
+  Indirect_Perc_2.5_Med = NA,
+  Indirect_Perc_97.5_Med = NA,
+  Indirect_Perc_Mean_High = NA,
+  Indirect_Perc_2.5_High = NA,
+  Indirect_Perc_97.5_High = NA,
+
+  Indirect_Trust_Mean_Med = mean(ind_seq_trust_medium),
+  Indirect_Trust_2.5_Med = quantile(ind_seq_trust_medium, 0.025),
+  Indirect_Trust_97.5_Med = quantile(ind_seq_trust_medium, 0.975),
+
+  Indirect_Trust_Mean_High = mean(ind_seq_trust_high),
+  Indirect_Trust_2.5_High = quantile(ind_seq_trust_high, 0.025),
+  Indirect_Trust_97.5_High = quantile(ind_seq_trust_high, 0.975)
+)
+
+# Append sequential row to the indirect effects table
+indirect_effects_all_multi <- bind_rows(indirect_effects_all_multi, sequential_row_multi)
+
+# Add significance flags per category
+indirect_effects_all_multi <- indirect_effects_all_multi %>%
+  mutate(
+    Sig_Conf_Med = ifelse(Indirect_Conf_2.5_Med > 0 | Indirect_Conf_97.5_Med < 0, "Yes", "No"),
+    Sig_Conf_High = ifelse(Indirect_Conf_2.5_High > 0 | Indirect_Conf_97.5_High < 0, "Yes", "No"),
+    Sig_Perc_Med = ifelse(Indirect_Perc_2.5_Med > 0 | Indirect_Perc_97.5_Med < 0, "Yes", "No"),
+    Sig_Perc_High = ifelse(Indirect_Perc_2.5_High > 0 | Indirect_Perc_97.5_High < 0, "Yes", "No"),
+    Sig_Trust_Med = ifelse(Indirect_Trust_2.5_Med > 0 | Indirect_Trust_97.5_Med < 0, "Yes", "No"),
+    Sig_Trust_High = ifelse(Indirect_Trust_2.5_High > 0 | Indirect_Trust_97.5_High < 0, "Yes", "No")
+  )
+
+# Create a lookup vector: old name = new label
+nice_names <- c(
+  "prop_trust_score_centered" = "Propensity to Trust",
+  "trivia_confidence_ratio_centered" = "Overconfidence",
+  "effort_expectancy_centered" = "Effort Expectancy",
+  "performance_expectancy_centered" = "Performance Expectancy",
+  "social_infl_score_centered" = "Social Influence",
+  "advice_accuracy_centered" = "Advice Accuracy",
+  "score_centered" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus_centered" = "Internal Locus",
+  "external_locus_centered" = "External Locus",
+  "depletion_centered" = "Cognitive Depletion",
+  "complexity_score_theoretical_centered" = "Task Complexity",
+  "percAccuracy_centered" = "Perceived Accuracy",  # for sequential row
+  "time_since_error" = "Time Since Error"
+)
+
+
+## separate tables
+# Confidence mediation table
+indirect_effects_all_multi %>%
+  select(Predictor, 
+         Indirect_Conf_Mean_Med, Indirect_Conf_2.5_Med, Indirect_Conf_97.5_Med, Sig_Conf_Med,
+         Indirect_Conf_Mean_High, Indirect_Conf_2.5_High, Indirect_Conf_97.5_High, Sig_Conf_High) %>%
+  rename(
+    `Mean (Med)` = Indirect_Conf_Mean_Med,
+    `2.5% (Med)` = Indirect_Conf_2.5_Med,
+    `97.5% (Med)` = Indirect_Conf_97.5_Med,
+    `Significant (Med)` = Sig_Conf_Med,
+    `Mean (High)` = Indirect_Conf_Mean_High,
+    `2.5% (High)` = Indirect_Conf_2.5_High,
+    `97.5% (High)` = Indirect_Conf_97.5_High,
+    `Significant (High)` = Sig_Conf_High
+  ) %>%
+  filter(!is.na(`Mean (Med)`) | !is.na(`Mean (High)`)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Confidence (Separate for Medium and High Outcomes)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Perceived Accuracy mediation table
+indirect_effects_all_multi %>%
+  select(Predictor, 
+         Indirect_Perc_Mean_Med, Indirect_Perc_2.5_Med, Indirect_Perc_97.5_Med, Sig_Perc_Med,
+         Indirect_Perc_Mean_High, Indirect_Perc_2.5_High, Indirect_Perc_97.5_High, Sig_Perc_High) %>%
+  rename(
+    `Mean (Med)` = Indirect_Perc_Mean_Med,
+    `2.5% (Med)` = Indirect_Perc_2.5_Med,
+    `97.5% (Med)` = Indirect_Perc_97.5_Med,
+    `Significant (Med)` = Sig_Perc_Med,
+    `Mean (High)` = Indirect_Perc_Mean_High,
+    `2.5% (High)` = Indirect_Perc_2.5_High,
+    `97.5% (High)` = Indirect_Perc_97.5_High,
+    `Significant (High)` = Sig_Perc_High
+  ) %>%
+  filter(!is.na(`Mean (Med)`) | !is.na(`Mean (High)`)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Perceived Accuracy (Separate for Medium and High Outcomes)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Trust mediation table (including sequential row)
+indirect_effects_all_multi %>%
+  select(Predictor, 
+         Indirect_Trust_Mean_Med, Indirect_Trust_2.5_Med, Indirect_Trust_97.5_Med, Sig_Trust_Med,
+         Indirect_Trust_Mean_High, Indirect_Trust_2.5_High, Indirect_Trust_97.5_High, Sig_Trust_High) %>%
+  rename(
+    `Mean (Med)` = Indirect_Trust_Mean_Med,
+    `2.5% (Med)` = Indirect_Trust_2.5_Med,
+    `97.5% (Med)` = Indirect_Trust_97.5_Med,
+    `Significant (Med)` = Sig_Trust_Med,
+    `Mean (High)` = Indirect_Trust_Mean_High,
+    `2.5% (High)` = Indirect_Trust_2.5_High,
+    `97.5% (High)` = Indirect_Trust_97.5_High,
+    `Significant (High)` = Sig_Trust_High
+  ) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Trust (Separate for Medium and High Outcomes, Including Sequential Path)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+## Direct effects
+# Clean direct effects table for categorical model
+direct_summary_multi <- as.data.frame(summary(y_model_multi)$fixed)
+direct_summary_multi$Predictor <- rownames(direct_summary_multi)
+rownames(direct_summary_multi) <- NULL
+
+# Extract and format separately for medium vs. low, and high vs. low
+direct_summary_multi %>%
+  filter(grepl("mumedium_|muhigh_", Predictor)) %>%
+  mutate(
+    Outcome = ifelse(grepl("mumedium_", Predictor), "Medium vs Low", "High vs Low"),
+    Predictor = gsub("mumedium_|muhigh_", "", Predictor)
+  ) %>%
+  rename(
+    Mean = Estimate,
+    SD = Est.Error,
+    `2.5%` = `l-95% CI`,
+    `97.5%` = `u-95% CI`
+  ) %>%
+  mutate(Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No")) %>%
+  mutate(Predictor = dplyr::recode(Predictor, !!!nice_names)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  select(Outcome, Predictor, Mean, SD, `2.5%`, `97.5%`, Significant) %>%
+  arrange(Outcome, desc(abs(Mean))) %>%
+  kable(caption = "Direct Effects from Multinomial Model (Separate for Medium and High Outcomes)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+
+```
+
+```{r multinomial visualization}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Full list of predictors including mediators
+predictors_direct <- c(
+  "confidence_centered",
+  "percAccuracy_centered",
+  "trust_centered",
+  "prop_trust_score_centered",
+  "trivia_confidence_ratio_centered",
+  "effort_expectancy_centered",
+  "performance_expectancy_centered",
+  "social_infl_score_centered",
+  "advice_accuracy_centered",
+  "score_centered",
+  "distance_to_advice",
+  "internal_locus_centered",
+  "external_locus_centered",
+  "depletion_centered",
+  "complexity_score_theoretical_centered",
+  "time_since_error"
+)
+
+# Prepare direct effect summaries for medium and high
+draws_direct_multi <- as_draws_df(y_model_multi)
+
+summary_direct_multinomial <- lapply(predictors_direct, function(var) {
+  tibble(
+    Predictor = gsub("_centered", "", var),
+    
+    Mean_Med = mean(draws_direct_multi[[paste0("b_mumedium_", var)]]),
+    SD_Med = sd(draws_direct_multi[[paste0("b_mumedium_", var)]]),
+    `2.5%_Med` = quantile(draws_direct_multi[[paste0("b_mumedium_", var)]], 0.025),
+    `97.5%_Med` = quantile(draws_direct_multi[[paste0("b_mumedium_", var)]], 0.975),
+    Sig_Med = ifelse(`2.5%_Med` > 0 | `97.5%_Med` < 0, "Yes", "No"),
+    
+    Mean_High = mean(draws_direct_multi[[paste0("b_muhigh_", var)]]),
+    SD_High = sd(draws_direct_multi[[paste0("b_muhigh_", var)]]),
+    `2.5%_High` = quantile(draws_direct_multi[[paste0("b_muhigh_", var)]], 0.025),
+    `97.5%_High` = quantile(draws_direct_multi[[paste0("b_muhigh_", var)]], 0.975),
+    Sig_High = ifelse(`2.5%_High` > 0 | `97.5%_High` < 0, "Yes", "No")
+  )
+}) %>% bind_rows()
+
+# Rename and relabel
+summary_direct_multinomial <- summary_direct_multinomial %>%
+  mutate(Predictor = dplyr::recode(Predictor, !!!nice_names))
+
+# Plot medium
+summary_direct_multinomial %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_Med)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_Med, color = Sig_Med)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_Med`, ymax = `97.5%_Med`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#D55E00", "No" = "gray60")) +
+  coord_flip() +
+  labs(
+    title = "Direct Effects: Medium vs Low",
+    y = "Posterior Mean ± 95% CI",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# Plot high
+summary_direct_multinomial %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_High)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_High, color = Sig_High)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_High`, ymax = `97.5%_High`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#D55E00", "No" = "gray60")) +
+  coord_flip() +
+  labs(
+    title = "Direct Effects: High vs Low",
+    y = "Posterior Mean ± 95% CI",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# Visualize indirect effects
+# Via confidence (medium vs low)
+indirect_effects_all_multi %>%
+  select(Predictor, Mean_Med = Indirect_Conf_Mean_Med, `2.5%_Med` = Indirect_Conf_2.5_Med, `97.5%_Med` = Indirect_Conf_97.5_Med, Sig_Med = Sig_Conf_Med) %>%
+  filter(!is.na(Mean_Med)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_Med)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_Med, color = Sig_Med)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_Med`, ymax = `97.5%_Med`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(title = "Indirect Effects via Confidence (Medium vs Low)", y = "Indirect Effect", x = NULL, color = "95% CI Excludes 0") +
+  theme_minimal(base_size = 13)
+
+# Via confidence (high vs low)
+indirect_effects_all_multi %>%
+  select(Predictor,
+         Mean_High = Indirect_Conf_Mean_High,
+         `2.5%_High` = Indirect_Conf_2.5_High,
+         `97.5%_High` = Indirect_Conf_97.5_High,
+         Sig_High = Sig_Conf_High) %>%
+  filter(!is.na(Mean_High)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_High)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_High, color = Sig_High)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_High`, ymax = `97.5%_High`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(
+    title = "Indirect Effects via Confidence (High vs Low)",
+    y = "Indirect Effect",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# Via perceived accuracy (medium vs low)
+indirect_effects_all_multi %>%
+  select(Predictor, Mean_Med = Indirect_Perc_Mean_Med, `2.5%_Med` = Indirect_Perc_2.5_Med, `97.5%_Med` = Indirect_Perc_97.5_Med, Sig_Med = Sig_Perc_Med) %>%
+  filter(!is.na(Mean_Med)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_Med)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_Med, color = Sig_Med)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_Med`, ymax = `97.5%_Med`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(title = "Indirect Effects via Perceived Accuracy (Medium vs Low)", y = "Indirect Effect", x = NULL, color = "95% CI Excludes 0") +
+  theme_minimal(base_size = 13)
+
+# Via perceived accuracy (high vs low)
+indirect_effects_all_multi %>%
+  select(Predictor,
+         Mean_High = Indirect_Perc_Mean_High,
+         `2.5%_High` = Indirect_Perc_2.5_High,
+         `97.5%_High` = Indirect_Perc_97.5_High,
+         Sig_High = Sig_Perc_High) %>%
+  filter(!is.na(Mean_High)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_High)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_High, color = Sig_High)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_High`, ymax = `97.5%_High`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(
+    title = "Indirect Effects via Perceived Accuracy (High vs Low)",
+    y = "Indirect Effect",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# Via trust (medium vs low)
+indirect_effects_all_multi %>%
+  select(Predictor, Mean_Med = Indirect_Trust_Mean_Med, `2.5%_Med` = Indirect_Trust_2.5_Med, `97.5%_Med` = Indirect_Trust_97.5_Med, Sig_Med = Sig_Trust_Med) %>%
+  filter(!is.na(Mean_Med)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_Med)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_Med, color = Sig_Med)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_Med`, ymax = `97.5%_Med`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(title = "Indirect Effects via Trust (Medium vs Low)", y = "Indirect Effect", x = NULL, color = "95% CI Excludes 0") +
+  theme_minimal(base_size = 13)
+
+# Via trust (high vs low)
+indirect_effects_all_multi %>%
+  select(Predictor,
+         Mean_High = Indirect_Trust_Mean_High,
+         `2.5%_High` = Indirect_Trust_2.5_High,
+         `97.5%_High` = Indirect_Trust_97.5_High,
+         Sig_High = Sig_Trust_High) %>%
+  filter(!is.na(Mean_High)) %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean_High)])) %>%
+  ggplot(aes(x = Predictor, y = Mean_High, color = Sig_High)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%_High`, ymax = `97.5%_High`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  labs(
+    title = "Indirect Effects via Trust (High vs Low)",
+    y = "Indirect Effect",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+
+```
+
+# Ordinal Model
+
+```{r ordinal model}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Ensure the dependent is ordered correctly
+str(df_all_long)
+df_all_long <- df_all_long %>%
+  mutate(agreement_3cat = factor(agreement_3cat, levels = c("low", "medium", "high"), ordered = TRUE))
+
+# Model for mediator 1: confidence
+m_conf_ord <- brm(
+  confidence ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_conf_ord)
+plot(m_conf_ord)
+bayes_R2(m_conf_ord)
+
+# Model for mediator 2: perceived accuracy
+m_percAcc_ord <- brm(
+  percAccuracy ~ prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_percAcc_ord)
+plot(m_percAcc_ord)
+bayes_R2(m_percAcc_ord)
+
+# Model for mediator 3: trust
+m_trust_sequ_ord <- brm(
+  trust ~ percAccuracy_centered + prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = gaussian(),
+  cores = 4, seed = 1234
+)
+
+summary(m_trust_sequ_ord)
+plot(m_trust_sequ_ord)
+bayes_R2(m_trust_sequ_ord)
+
+# model with ordered categorical DV, all mediators, and predictors
+y_model_ordinal  <- brm(
+  agreement_3cat ~ confidence_centered + trust_centered + percAccuracy_centered + 
+prop_trust_score_centered + trivia_confidence_ratio_centered + effort_expectancy_centered + performance_expectancy_centered + social_infl_score_centered + advice_accuracy_centered + score_centered + distance_to_advice + internal_locus_centered + external_locus_centered + depletion_centered + complexity_score_theoretical_centered + time_since_error + (1 | participant),
+  data = df_all_long,
+  family = cumulative(link = "logit"),
+  cores = 4,
+  seed = 1234
+)
+
+summary(y_model_ordinal)
+plot(y_model_ordinal)
+bayes_R2(y_model_ordinal)
+
+
+# Posterior Predictive Checks
+pp_check(y_model_ordinal)
+pp_check(m_conf_ord)
+pp_check(m_percAcc_ord)
+pp_check(m_trust_sequ_ord)
+
+# Extract a-paths from each mediator model
+a_conf_ord <- as_draws_df(m_conf_ord)
+a_perc_ord <- as_draws_df(m_percAcc_ord)
+a_trust_ord <- as_draws_df(m_trust_sequ_ord)
+
+# Collect all predictors (no mediators included here)
+predictors <- c(
+  "prop_trust_score_centered",
+  "trivia_confidence_ratio_centered",
+  "effort_expectancy_centered",
+  "performance_expectancy_centered",
+  "social_infl_score_centered",
+  "advice_accuracy_centered",
+  "score_centered",
+  "distance_to_advice",
+  "internal_locus_centered",
+  "external_locus_centered",
+  "depletion_centered",
+  "complexity_score_theoretical_centered",
+  "time_since_error"
+)
+
+# Create list of all a-paths
+a_paths_all_ord <- lapply(predictors, function(p) {
+  list(
+    via_conf = a_conf_ord[[paste0("b_", p)]],
+    via_perc = a_perc_ord[[paste0("b_", p)]],
+    via_trust = a_trust_ord[[paste0("b_", p)]]
+  )
+})
+names(a_paths_all_ord) <- predictors
+
+# Save the b-paths from y_model_all
+b_conf_ord <- as_draws_df(y_model_ordinal)[, "b_confidence_centered"]
+b_perc_ord <- as_draws_df(y_model_ordinal)[, "b_percAccuracy_centered"]
+b_trust_ord <- as_draws_df(y_model_ordinal)[, "b_trust_centered"]
+
+# Compute indirect effects for each path and summarize
+indirect_effects_all_ord <- lapply(predictors, function(p) {
+  # Extract a-paths for predictor p
+  a_conf_p <- a_paths_all_ord[[p]]$via_conf %>% as.numeric()
+  a_perc_p <- a_paths_all_ord[[p]]$via_perc %>% as.numeric()
+  a_trust_p <- a_paths_all_ord[[p]]$via_trust %>% as.numeric()
+
+  # Extract b-paths as numeric vectors
+  b_conf_p <- b_conf_ord[[1]] %>% as.numeric()
+  b_perc_p <- b_perc_ord[[1]] %>% as.numeric()
+  b_trust_p <- b_trust_ord[[1]] %>% as.numeric()
+
+  # Compute indirect effects
+  ind_conf <- a_conf_p * b_conf_p
+  ind_perc <- a_perc_p * b_perc_p
+  ind_trust <- a_trust_p * b_trust_p
+
+  # Return summarized indirect effects
+  tibble(
+    Predictor = p,
+    Indirect_Conf_Mean = mean(ind_conf),
+    Indirect_Conf_2.5 = quantile(ind_conf, 0.025),
+    Indirect_Conf_97.5 = quantile(ind_conf, 0.975),
+    Indirect_Perc_Mean = mean(ind_perc),
+    Indirect_Perc_2.5 = quantile(ind_perc, 0.025),
+    Indirect_Perc_97.5 = quantile(ind_perc, 0.975),
+    Indirect_Trust_Mean = mean(ind_trust),
+    Indirect_Trust_2.5 = quantile(ind_trust, 0.025),
+    Indirect_Trust_97.5 = quantile(ind_trust, 0.975)
+  )
+}) %>% bind_rows()
+
+# Compute sequential mediation: percAccuracy → trust → DV
+# Extract and flatten the sequential paths
+a_perc_to_trust_ord <- as.numeric(a_trust_ord[["b_percAccuracy_centered"]])
+b_trust_vec_ord <- as.numeric(b_trust_ord[[1]])  # b_trust is a one-column dataframe
+
+# Compute the sequential indirect effect
+ind_seq_perc_to_trust_ord <- a_perc_to_trust_ord * b_trust_vec_ord
+
+# Summarize into a tibble row
+sequential_row_ord <- tibble(
+  Predictor = "percAccuracy_centered",
+  Indirect_Conf_Mean = NA,
+  Indirect_Conf_2.5 = NA,
+  Indirect_Conf_97.5 = NA,
+  Indirect_Perc_Mean = NA,
+  Indirect_Perc_2.5 = NA,
+  Indirect_Perc_97.5 = NA,
+  Indirect_Trust_Mean = mean(ind_seq_perc_to_trust_ord),
+  Indirect_Trust_2.5 = quantile(ind_seq_perc_to_trust_ord, 0.025),
+  Indirect_Trust_97.5 = quantile(ind_seq_perc_to_trust_ord, 0.975)
+)
+
+# Add sequential row separately or keep in mind
+indirect_effects_all_ord <- bind_rows(indirect_effects_all_ord, sequential_row_ord)
+
+# Add significance flags
+indirect_effects_all_ord <- indirect_effects_all_ord %>%
+  mutate(
+    Sig_Conf = ifelse(Indirect_Conf_2.5 > 0 | Indirect_Conf_97.5 < 0, "Yes", "No"),
+    Sig_Perc = ifelse(Indirect_Perc_2.5 > 0 | Indirect_Perc_97.5 < 0, "Yes", "No"),
+    Sig_Trust = ifelse(Indirect_Trust_2.5 > 0 | Indirect_Trust_97.5 < 0, "Yes", "No")
+  )
+
+# Create a lookup vector: old name = new label
+nice_names <- c(
+  "prop_trust_score_centered" = "Propensity to Trust",
+  "trivia_confidence_ratio_centered" = "Overconfidence",
+  "effort_expectancy_centered" = "Effort Expectancy",
+  "performance_expectancy_centered" = "Performance Expectancy",
+  "social_infl_score_centered" = "Social Influence",
+  "advice_accuracy_centered" = "Advice Accuracy",
+  "score_centered" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus_centered" = "Internal Locus",
+  "external_locus_centered" = "External Locus",
+  "depletion_centered" = "Cognitive Depletion",
+  "complexity_score_theoretical_centered" = "Task Complexity",
+  "percAccuracy_centered" = "Perceived Accuracy",  # for sequential row
+  "time_since_error" = "Time Since Error"
+)
+
+# Apply pretty names to the Predictor column
+indirect_effects_all_ord <- indirect_effects_all_ord %>%
+  mutate(Predictor = dplyr::recode(.x = Predictor, !!!nice_names))
+
+# Display the updated table with significance markers
+indirect_effects_all_ord %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Three Mediators (plus sequential for perceived accuracy)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+## separate tables
+# Confidence mediation table
+indirect_effects_all_ord %>%
+  select(Predictor, starts_with("Indirect_Conf"), Sig_Conf) %>%
+  rename(
+    Mean = Indirect_Conf_Mean,
+    `2.5%` = Indirect_Conf_2.5,
+    `97.5%` = Indirect_Conf_97.5,
+    Significant = Sig_Conf
+  ) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Confidence") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Perceived Accuracy mediation table
+indirect_effects_all_ord %>%
+  select(Predictor, starts_with("Indirect_Perc"), Sig_Perc) %>%
+  rename(
+    Mean = Indirect_Perc_Mean,
+    `2.5%` = Indirect_Perc_2.5,
+    `97.5%` = Indirect_Perc_97.5,
+    Significant = Sig_Perc
+  ) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Perceived Accuracy") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+# Trust mediation table (including sequential row)
+indirect_effects_all_ord %>%
+  select(Predictor, starts_with("Indirect_Trust"), Sig_Trust) %>%
+  rename(
+    Mean = Indirect_Trust_Mean,
+    `2.5%` = Indirect_Trust_2.5,
+    `97.5%` = Indirect_Trust_97.5,
+    Significant = Sig_Trust
+  ) %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Indirect Effects via Trust (including sequential path)") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+
+## Direct effects
+# Extract fixed effects summary
+direct_summary_ord <- as.data.frame(summary(y_model_ordinal)$fixed)
+
+# Add predictor names as a column
+direct_summary_ord$Predictor <- rownames(direct_summary_ord)
+rownames(direct_summary_ord) <- NULL
+
+# Rename columns for clarity
+direct_summary_clean_ord <- direct_summary_ord %>%
+  select(Predictor, Estimate, Est.Error, `l-95% CI`, `u-95% CI`) %>%
+  rename(
+    Mean = Estimate,
+    SD = Est.Error,
+    `2.5%` = `l-95% CI`,
+    `97.5%` = `u-95% CI`
+  )
+
+# Add significance marker
+direct_summary_clean_ord <- direct_summary_clean_ord %>%
+  mutate(Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No"))
+
+# Apply nicer labels (same as for indirect effects)
+nice_names <- c(
+  "confidence_centered" = "Confidence",
+  "percAccuracy_centered" = "Perceived Accuracy",
+  "trust_centered" = "Trust",
+  "prop_trust_score_centered" = "Propensity to Trust",
+  "trivia_confidence_ratio_centered" = "Overconfidence",
+  "effort_expectancy_centered" = "Effort Expectancy",
+  "performance_expectancy_centered" = "Performance Expectancy",
+  "social_infl_score_centered" = "Social Influence",
+  "advice_accuracy_centered" = "Advice Accuracy",
+  "score_centered" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus_centered" = "Internal Locus",
+  "external_locus_centered" = "External Locus",
+  "depletion_centered" = "Cognitive Depletion",
+  "complexity_score_theoretical_centered" = "Task Complexity",
+  "time_since_error" = "Time Since Error"
+)
+
+# Recode for prettier output
+direct_summary_clean_ord <- direct_summary_clean_ord %>%
+  mutate(Predictor = dplyr::recode(.x = Predictor, !!!nice_names))
+
+# Round and print as a kable
+direct_summary_clean_ord %>%
+  mutate(across(where(is.numeric), round, 3)) %>%
+  kable(caption = "Direct Effects Summary from Ordinal Model") %>%
+  kable_styling(full_width = FALSE, position = "center")
+
+
+```
+```{r ordinal visualization}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Visualize direct effects
+# Extract posterior draws
+draws_direct_ord <- as_draws_df(y_model_ordinal)
+
+# Summary using posterior draws
+summary_direct_combined_ord <- lapply(predictors_direct, function(var) {
+  draws_vec <- draws_direct_ord[[paste0("b_", var)]]
+  tibble(
+    Predictor = gsub("_centered", "", var),
+    Mean = mean(draws_vec),
+    SD = sd(draws_vec),
+    `2.5%` = quantile(draws_vec, 0.025),
+    `97.5%` = quantile(draws_vec, 0.975)
+  )
+}) %>% bind_rows()
+
+# Significance flag
+summary_direct_combined_ord <- summary_direct_combined_ord %>%
+  mutate(Significant = ifelse(`2.5%` > 0 | `97.5%` < 0, "Yes", "No"))
+
+# Apply nice names (including for mediators!)
+nice_names <- c(
+  "confidence" = "Confidence",
+  "percAccuracy" = "Perceived Accuracy",
+  "trust" = "Trust",
+  "prop_trust_score" = "Propensity to Trust",
+  "trivia_confidence_ratio" = "Overconfidence",
+  "effort_expectancy" = "Effort Expectancy",
+  "performance_expectancy" = "Performance Expectancy",
+  "social_infl_score" = "Social Influence",
+  "advice_accuracy" = "Advice Accuracy",
+  "score" = "Situational Awareness",
+  "distance_to_advice" = "Distance to Advice",
+  "internal_locus" = "Internal Locus",
+  "external_locus" = "External Locus",
+  "depletion" = "Cognitive Depletion",
+  "complexity_score_theoretical" = "Task Complexity",
+  "time_since_error" = "Time Since Error"
+)
+
+summary_direct_combined_ord <- summary_direct_combined_ord %>%
+  mutate(Predictor = dplyr::recode(Predictor, !!!nice_names, .default = Predictor))
+
+# Reorder for plotting
+plot_direct_combined_ord <- summary_direct_combined_ord %>%
+  mutate(Predictor = factor(Predictor, levels = Predictor[order(Mean)]))
+
+# Plot
+ggplot(plot_direct_combined_ord, aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("Yes" = "#D55E00", "No" = "gray60")) +
+  labs(
+    title = "Direct Effects in Ordinal Model (Including Mediators)",
+    y = "Posterior Mean ± 95% CI",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+## Plotting indirect effects
+# via confidence
+indirect_effects_all_ord %>%
+  select(Predictor, Mean = Indirect_Conf_Mean, `2.5%` = Indirect_Conf_2.5, `97.5%` = Indirect_Conf_97.5, Significant = Sig_Conf) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(
+    Predictor = factor(Predictor, levels = Predictor[order(Mean)])
+  ) %>%
+  ggplot(aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Confidence",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# via perceived accuracy
+indirect_effects_all_ord %>%
+  select(Predictor, Mean = Indirect_Perc_Mean, `2.5%` = Indirect_Perc_2.5, `97.5%` = Indirect_Perc_97.5, Significant = Sig_Perc) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(
+    Predictor = factor(Predictor, levels = Predictor[order(Mean)])
+  ) %>%
+  ggplot(aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Perceived Accuracy",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+# via trust
+indirect_effects_all_ord %>%
+  select(Predictor, Mean = Indirect_Trust_Mean, `2.5%` = Indirect_Trust_2.5, `97.5%` = Indirect_Trust_97.5, Significant = Sig_Trust) %>%
+  filter(!is.na(Mean)) %>%
+  mutate(
+    Predictor = factor(Predictor, levels = Predictor[order(Mean)])
+  ) %>%
+  ggplot(aes(x = Predictor, y = Mean, color = Significant)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5%`, ymax = `97.5%`), width = 0.2) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_color_manual(values = c("Yes" = "#0072B2", "No" = "gray60")) +
+  coord_flip() +
+  labs(
+    title = "Indirect Effects via Trust",
+    y = "Indirect Effect (a × b)",
+    x = NULL,
+    color = "95% CI Excludes 0"
+  ) +
+  theme_minimal(base_size = 13)
+
+
+```
+
