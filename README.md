@@ -33,7 +33,7 @@ ML_final_25011092/
 4. 데이터 불러오기 경로가 다음과 같은지 확인한다.
 
 ```python
-df = pd.read_csv('/content/data/df_all_long_ext.csv')
+data = pd.read_csv('/content/data/df_all_long_ext.csv')
 ```
 
 5. 필요한 라이브러리가 설치되어 있지 않은 경우 다음 명령어를 실행한다.
