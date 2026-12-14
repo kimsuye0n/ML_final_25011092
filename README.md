@@ -1,4 +1,4 @@
-# AI Advice Effectiveness Prediction
+# 사용자 특성과 상호작용 이력을 활용한 AI 의사결정 지원 예측 (AI Advice Effectiveness Prediction)
 
 ## 1. Project Overview
 
