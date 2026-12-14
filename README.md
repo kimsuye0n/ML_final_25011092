@@ -39,7 +39,7 @@ data = pd.read_csv('/content/data/df_all_long_ext.csv')
 5. 필요한 라이브러리가 설치되어 있지 않은 경우 다음 명령어를 실행한다.
 
 ```python
-!pip install catboost xgboost lightgbm imbalanced-learn
+%pip install -q scikit-learn==1.7.2 imbalanced-learn==0.14.0 catboost xgboost lightgbm seaborn
 ```
 
 6. 상단 메뉴에서 **런타임 → 모두 실행(Run all)**을 선택하여 전체 코드를 순서대로 실행한다.
